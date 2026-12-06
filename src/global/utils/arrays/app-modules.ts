@@ -1,3 +1,4 @@
+import { ApplicantDocumentsModule } from 'src/core/vacant-position-posting/sub-modules/applicants/applicant-documents/applicant-documents.module';
 import { UserLogsModule } from './../../user-logs/user-logs.module';
 import { ModulesModule } from './../../../core/user-roles/hrms-modules/modules.module';
 import { WorkExperienceSheetModule } from './../../../core/vacant-position-posting/sub-modules/applicants/external-applicants/pds/parts/work-experience-sheet/work-experience-sheet.module';
@@ -85,6 +86,7 @@ export const modules = [
   OrganizationalPositionsModule,
   PositionDescriptionFormModule,
   ExternalApplicantsModule,
+  ApplicantDocumentsModule,
   OfficerInChargeModule,
   WorkExperienceSheetModule,
   UserRolesModule,
