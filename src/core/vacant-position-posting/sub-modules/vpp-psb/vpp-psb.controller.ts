@@ -1,4 +1,4 @@
-import { Body, Controller, Param, Patch, Post, Get } from '@nestjs/common';
+import { Body, Controller, Param, Patch, Post, Get, Delete } from '@nestjs/common';
 import { VppPsbDTO, VppRecommendation, VppAcknowledgement, VppPsbSwapDto } from './data/dtos/vpp-psb.dto';
 import { VppPsbService } from './vpp-psb.service';
 
@@ -34,6 +34,12 @@ export class VppPsbController {
   @Patch('psb')
   async swapPsbMember(@Body() vppPsbSwapDto: VppPsbSwapDto) {
     return await this.vppPsbService.swapPsb(vppPsbSwapDto);
+  }
+
+  /** remove a PSB member (PSB 2 and below) from a posting; the slot becomes empty and rating continues with the rest */
+  @Delete(':vpp_id/psb/:psb_no')
+  async removePsbMember(@Param('vpp_id') vppId: string, @Param('psb_no') psbNo: string) {
+    return await this.vppPsbService.removePsbMember(vppId, Number(psbNo));
   }
 
   @Get(':vpp_id/psb')
