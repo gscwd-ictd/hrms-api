@@ -46,6 +46,12 @@ export class EmployeesController {
     return await this.employeesService.getJobOrderEmployeesForCasual();
   }
 
+  /** HR: reset an employee's Employee Portal password to the default (@juan2026044, @juanjr2026044) */
+  @Post('portal-password/reset/:employee_id')
+  async resetPortalPasswordToDefault(@Param('employee_id') employeeId: string) {
+    return await this.employeesService.resetPortalPasswordToDefault(employeeId);
+  }
+
   /** next Employee No. a new Casual / Job Order registration will get (header counter) */
   /** default office email that is still free (name + extension, then with the middle initial) */
   @Get('casual-job-order/default-email')
