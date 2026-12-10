@@ -132,6 +132,7 @@ export class OfficerInChargeService extends BaseEntityCrudService<OfficerInCharg
 
   async addOfficerInCharge(oicDTO: OfficerInChargeDTO) {
     const { orgType, employeeId, orgPositionId } = oicDTO;
+    const withRata = oicDTO.withRata === undefined || oicDTO.withRata === null ? true : Boolean(oicDTO.withRata);
     // the position must be vacant, or its holder must be OIC of another position (technically vacant)
     const orgTable = { office: 'office_positions', department: 'department_positions', division: 'division_positions' }[orgType];
     if (!orgTable) throw new BadRequestException('Invalid organization type');
@@ -148,12 +149,20 @@ export class OfficerInChargeService extends BaseEntityCrudService<OfficerInCharg
     if ((await this.entityRepository.query(`SELECT 1 FROM officer_in_charge_view WHERE orgPositionId = ? LIMIT 1;`, [orgPositionId])).length > 0)
       throw new BadRequestException('This position already has an OIC');
     try {
-      if (orgType === 'office') return await this.saveEntity({ employeeId, officePositionId: orgPositionId });
-      if (orgType === 'department') return await this.saveEntity({ employeeId, departmentPositionId: orgPositionId });
-      if (orgType === 'division') return await this.saveEntity({ employeeId, divisionPositionId: orgPositionId });
+      if (orgType === 'office') return await this.saveEntity({ employeeId, officePositionId: orgPositionId, withRata });
+      if (orgType === 'department') return await this.saveEntity({ employeeId, departmentPositionId: orgPositionId, withRata });
+      if (orgType === 'division') return await this.saveEntity({ employeeId, divisionPositionId: orgPositionId, withRata });
     } catch (error) {
       throw new InternalServerErrorException(error.message);
     }
+  }
+
+  /** with RATA: no overtime (management). Without RATA: the OIC can still be given overtime. */
+  async setWithRata(_id: string, withRata: boolean) {
+    if (typeof withRata !== 'boolean') throw new BadRequestException('withRata must be true or false');
+    const result = await this.entityRepository.query(`UPDATE officer_in_charge SET with_rata = ? WHERE _id = ?;`, [withRata ? 1 : 0, _id]);
+    if (!result || Number(result.affectedRows) === 0) throw new NotFoundException('Officer-in-charge not found');
+    return { _id, withRata };
   }
 
   async deleteOfficerInCharge(_id: string) {

@@ -3,7 +3,7 @@ import { DepartmentPositions } from 'src/core/organizational-positions/departmen
 import { OfficePositions } from 'src/core/organizational-positions/office-positions/data/entities/office-positions.entity';
 import { Employees } from 'src/core/employees/data/entities/employees.entity';
 import { DefaultTable } from 'src/core/base-entity/data/base.entity';
-import { Entity, JoinColumn, OneToOne } from 'typeorm';
+import { Column, Entity, JoinColumn, OneToOne } from 'typeorm';
 
 @Entity({ name: 'officer_in_charge' })
 export class OfficerInCharge extends DefaultTable {
@@ -22,4 +22,8 @@ export class OfficerInCharge extends DefaultTable {
   @JoinColumn({ name: 'division_positions_id_fk' })
   @OneToOne(() => DivisionPositions, (divisionPositions) => divisionPositions._id)
   divisionPositionId: DivisionPositions;
+
+  /** false: the OIC gets no RATA, so (as staff) they can still be given overtime */
+  @Column({ name: 'with_rata', type: 'boolean', default: true })
+  withRata: boolean;
 }
