@@ -1355,8 +1355,8 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
 
         // hris_prod
         await manager.query(
-          `INSERT INTO employees (_id, company_id, first_name, middle_name, last_name, name_extension, title_prefix, title_suffix, user_role)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+          `INSERT INTO employees (_id, company_id, first_name, middle_name, last_name, name_extension, title_prefix, title_suffix, user_role, signature_url)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'signature.png');`,
           [
             employeeId,
             companyId,
