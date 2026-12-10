@@ -26,6 +26,7 @@ import {
   RegisterCasualJobOrderDto,
   validateRegistration,
 } from './utils/casual-job-order-registration.util';
+import { archivedName, PDS_COPY_TABLES, PDS_WORK_EXPERIENCE_COLUMNS, q, RegisterPermanentEmployeeDto, validatePermanentRegistration } from './utils/permanent-registration.util';
 
 @Injectable()
 export class EmployeesService extends BaseEntityCrudService<Employees> {
@@ -1043,6 +1044,14 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
         .addSelect('get_employee_assignment(emp._id)', 'name')
         .addSelect('is_ta(emp._id)', 'isTa')
         .addSelect(`if(is_ta(emp._id)=1,get_actual_employee_assignment(emp._id),'N/A')`, 'actualAssignment')
+        .addSelect(
+          `(SELECT DATE_FORMAT(nn.effectivity_date, '%Y-%m-%d') FROM nosi_nosa nn WHERE nn.employee_id_fk = emp._id AND nn.status = 'inactive' ORDER BY nn.effectivity_date DESC LIMIT 1)`,
+          'separationDate',
+        )
+        .addSelect(
+          `(SELECT nn.inactive_reason FROM nosi_nosa nn WHERE nn.employee_id_fk = emp._id AND nn.status = 'inactive' ORDER BY nn.effectivity_date DESC LIMIT 1)`,
+          'separationReason',
+        )
         .innerJoin('plantilla_positions', 'pp', 'pp.employee_id_fk = emp._id')
         .orderBy('get_employee_fullname2(emp._id)', 'ASC')
         .where(`pp.position_title<>'Chairman'`, {})
@@ -1074,6 +1083,8 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
             positionId,
             isTa,
             actualAssignment,
+            separationDate,
+            separationReason,
           } = empPosition;
 
           const { officeName, divisionName, departmentName } = (await this.entityRepository.query(`CALL sp_get_office_department_division(?);`, [id]))[0][0];
@@ -1092,6 +1103,8 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
               scheduleBase: employeeSchedule ? employeeSchedule.scheduleBase : null,
               natureOfAppointment,
               avatarUrl,
+              separationDate,
+              separationReason,
             },
             personalDetails: { fullName, firstName, middleName, lastName, nameExt },
           };
@@ -1415,6 +1428,415 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
         await manager.query(`SELECT RELEASE_LOCK('hrms:register-employee');`);
       }
     });
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Register Permanent Employee
+  // ---------------------------------------------------------------------------------------------
+
+  /**
+   * Applicants who accepted a permanent position and are not registered yet: their position (item number of
+   * their position description form) is still vacant. An internal applicant whose NOSI/NOSA already has an
+   * entry on or after the posting's effectivity date was processed another way and is left out.
+   */
+  async getAcceptedApplicantsForRegistration() {
+    const rows = (await this.entityRepository.query(`
+      SELECT pa._id postingApplicantId,
+             IF(pa.employee_id_fk IS NULL, 'external', 'internal') applicantType,
+             pa.employee_id_fk employeeId,
+             pa.external_applicant_id_fk externalApplicantId,
+             COALESCE(e.first_name, ea.first_name) firstName,
+             COALESCE(e.middle_name, ea.middle_name) middleName,
+             COALESCE(e.last_name, ea.last_name) lastName,
+             COALESCE(e.name_extension, ea.name_extension) nameExtension,
+             IF(pa.employee_id_fk IS NULL, TRIM(CONCAT(ea.last_name, ', ', ea.first_name, ' ', IFNULL(ea.middle_name, ''))), get_employee_fullname2(pa.employee_id_fk)) applicantName,
+             e.company_id companyId,
+             ea.email applicantEmail,
+             DATE_FORMAT(vpp.effectivity_date, '%Y-%m-%d') effectivityDate,
+             vpp.posting_status postingStatus,
+             pp._id positionId, pp.item_number itemNumber, pp.position_title positionTitle,
+             get_plantilla_salary_grade(pp._id) salaryGradeLevel,
+             get_position_assignment(pp._id) placeOfAssignment,
+             cur._id currentPositionId, cur.item_number currentItemNumber, cur.position_title currentPositionTitle,
+             cur.nature_of_appointment currentNatureOfAppointment
+        FROM posting_applicants pa
+       INNER JOIN vacant_position_posting vpp ON vpp._id = pa.vacant_position_posting_id_fk
+       INNER JOIN position_description_form_basic pdfb ON pdfb.posting_applicants_id_fk = pa._id
+       INNER JOIN plantilla_positions pp ON pp.item_number = pdfb.item_number AND pp.employee_id_fk IS NULL
+        LEFT JOIN employees e ON e._id = pa.employee_id_fk
+        LEFT JOIN external_applicants ea ON ea._id = pa.external_applicant_id_fk
+        LEFT JOIN plantilla_positions cur ON cur.employee_id_fk = pa.employee_id_fk AND (cur.item_number IS NULL OR cur.item_number NOT LIKE '%*%')
+       WHERE pa.applicant_status = 'Accepted'
+         AND (pa.employee_id_fk IS NULL OR NOT EXISTS (
+               SELECT 1 FROM nosi_nosa nn WHERE nn.employee_id_fk = pa.employee_id_fk AND nn.effectivity_date >= vpp.effectivity_date))
+       ORDER BY applicantName;`)) as any[];
+
+    return await Promise.all(
+      rows.map(async (row) => ({
+        label: row.applicantName,
+        value: {
+          ...row,
+          isExistingEmployee: row.applicantType === 'internal',
+          currentSchedule: row.employeeId ? (await this.getEmployeeSchedule(row.employeeId)) ?? null : null,
+        },
+      })),
+    );
+  }
+
+  /**
+   * Registers an applicant who accepted a permanent position, in one transaction (see permanent-registration.util).
+   * Effectivity date: the posting's effectivity date.
+   */
+  async registerPermanentEmployee(dto: RegisterPermanentEmployeeDto) {
+    if (!dto || !dto.postingApplicantId) throw new HttpException('Please select an applicant.', HttpStatus.BAD_REQUEST);
+    const portal = process.env.PORTAL_DB_NAME ?? '';
+    const ems = process.env.EMS_DB_NAME ?? 'employee_monitoring.';
+
+    return await this.entityRepository.manager.transaction(async (manager) => {
+      const [{ locked }] = await manager.query(`SELECT GET_LOCK('hrms:register-employee', 10) locked;`);
+      if (Number(locked) !== 1) throw new HttpException('Another registration is in progress. Please try again.', HttpStatus.CONFLICT);
+      try {
+        const [applicant] = await manager.query(
+          `SELECT pa._id, pa.applicant_status status, pa.employee_id_fk employeeId, pa.external_applicant_id_fk externalApplicantId,
+                  DATE_FORMAT(vpp.effectivity_date, '%Y-%m-%d') effectivityDate, pdfb.item_number itemNumber
+             FROM posting_applicants pa
+            INNER JOIN vacant_position_posting vpp ON vpp._id = pa.vacant_position_posting_id_fk
+             LEFT JOIN position_description_form_basic pdfb ON pdfb.posting_applicants_id_fk = pa._id
+            WHERE pa._id = ?;`,
+          [dto.postingApplicantId],
+        );
+        if (!applicant) throw new HttpException('Applicant not found.', HttpStatus.NOT_FOUND);
+        if (applicant.status !== 'Accepted') throw new HttpException('The applicant has not accepted the position.', HttpStatus.BAD_REQUEST);
+        if (!applicant.itemNumber) throw new HttpException('The applicant has no position description form (item number).', HttpStatus.BAD_REQUEST);
+        if (!applicant.effectivityDate) throw new HttpException('The effectivity date of the posting is not set yet.', HttpStatus.BAD_REQUEST);
+
+        const isNewEmployee = !applicant.employeeId;
+        const problem = validatePermanentRegistration(dto, isNewEmployee);
+        if (problem) throw new HttpException(problem, HttpStatus.BAD_REQUEST);
+
+        // the position: same item number, still vacant (locked until the transaction ends)
+        const [position] = await manager.query(
+          `SELECT _id, item_number itemNumber, position_title positionTitle, salary_grade_id_fk salaryGradeId, nature_of_appointment natureOfAppointment
+             FROM plantilla_positions WHERE item_number = ? AND employee_id_fk IS NULL FOR UPDATE;`,
+          [applicant.itemNumber],
+        );
+        if (!position) throw new HttpException(`Position ${applicant.itemNumber} is not vacant (already registered?).`, HttpStatus.CONFLICT);
+        const [{ salaryGrade }] = await manager.query(`SELECT get_plantilla_salary_grade(?) salaryGrade;`, [position._id]);
+        const userRole = this.getUserRole(parseInt(salaryGrade));
+        const effectivityDate: string = applicant.effectivityDate;
+
+        if (!isNewEmployee) {
+          const employeeId: string = applicant.employeeId;
+          const [latest] = await manager.query(
+            `SELECT status FROM nosi_nosa WHERE employee_id_fk = ? ORDER BY effectivity_date DESC, created_at DESC LIMIT 1;`,
+            [employeeId],
+          );
+          if (latest?.status === 'inactive') throw new HttpException('The employee is separated (inactive).', HttpStatus.BAD_REQUEST);
+
+          const previous = await this.archivePreviousPosition(manager, employeeId);
+
+          await manager.query(`UPDATE plantilla_positions SET employee_id_fk = ? WHERE _id = ?;`, [employeeId, position._id]);
+          await manager.query(`UPDATE employees SET user_role = ? WHERE _id = ?;`, [userRole, employeeId]);
+          await manager.query(
+            `INSERT INTO nosi_nosa (_id, effectivity_date, status, employee_id_fk, position_id_fk, actual_salary_grade_id_fk, adjusted_salary_grade_id_fk, is_per_piece)
+             VALUES (?, ?, 'approved nosa', ?, ?, ?, ?, 0);`,
+            [randomUUID(), effectivityDate, employeeId, position._id, position.salaryGradeId, position.salaryGradeId],
+          );
+          const overtimeAdjustments = await this.adjustOvertimeSalaryAfter(manager, employeeId, effectivityDate);
+          const [{ companyId }] = await manager.query(`SELECT company_id companyId FROM employees WHERE _id = ?;`, [employeeId]);
+
+          return {
+            employeeId,
+            companyId,
+            isExistingEmployee: true,
+            effectivityDate,
+            position: { _id: position._id, itemNumber: position.itemNumber, positionTitle: position.positionTitle },
+            previousPosition: previous,
+            overtimeAdjustments,
+            portalAccount: 'unchanged',
+          };
+        }
+
+        // ---------- new employee (external applicant) ----------
+        const [external] = await manager.query(
+          `SELECT ea.first_name firstName, ea.middle_name middleName, ea.last_name lastName, ea.name_extension nameExtension,
+                  DATE_FORMAT(pi.birth_date, '%Y-%m-%d') birthDate, pi.sex, pi.mobile_number mobileNumber
+             FROM external_applicants ea LEFT JOIN pds_basic_personal_info pi ON pi.external_applicant_id_fk = ea._id
+            WHERE ea._id = ? LIMIT 1;`,
+          [applicant.externalApplicantId],
+        );
+        if (!external) throw new HttpException('Applicant details not found.', HttpStatus.NOT_FOUND);
+
+        const email = String(dto.email).trim().toLowerCase();
+        const [{ n: emailUsed }] = await manager.query(`SELECT COUNT(*) n FROM ${portal}users WHERE LOWER(email) = ?;`, [email]);
+        if (Number(emailUsed) > 0) throw new HttpException('This email is already used by an Employee Portal account.', HttpStatus.CONFLICT);
+
+        const year = new Date().getFullYear();
+        const [latestNo] = await manager.query(
+          `SELECT company_id companyId FROM employees WHERE company_id REGEXP ? ORDER BY CAST(SUBSTRING_INDEX(company_id, '-', -1) AS UNSIGNED) DESC LIMIT 1;`,
+          [`^${year}-[0-9]+$`],
+        );
+        const companyId = nextCompanyId(year, latestNo?.companyId);
+        const employeeId = randomUUID();
+        const blankToNull = (v?: string) => (v && v.trim() !== '' && v.trim().toUpperCase() !== 'N/A' ? v.trim() : null);
+
+        // hris_prod
+        await manager.query(
+          `INSERT INTO employees (_id, company_id, first_name, middle_name, last_name, name_extension, user_role, signature_url)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'signature.png');`,
+          [employeeId, companyId, external.firstName.trim(), (external.middleName ?? '').trim(), external.lastName.trim(), blankToNull(external.nameExtension), userRole],
+        );
+        await manager.query(`UPDATE plantilla_positions SET employee_id_fk = ? WHERE _id = ?;`, [employeeId, position._id]);
+        await manager.query(
+          `INSERT INTO nosi_nosa (_id, effectivity_date, status, employee_id_fk, position_id_fk, actual_salary_grade_id_fk, adjusted_salary_grade_id_fk, is_per_piece)
+           VALUES (?, ?, 'approved nosa', ?, ?, ?, ?, 0);`,
+          [randomUUID(), effectivityDate, employeeId, position._id, position.salaryGradeId, position.salaryGradeId],
+        );
+
+        // portal_prod: account, profile (default photo), PDS
+        const password = defaultPortalPassword(external.firstName, companyId, external.nameExtension);
+        await manager.query(`INSERT INTO ${portal}users (user_id, email, password) VALUES (?, ?, ?);`, [employeeId, email, await argon.hash(password)]);
+        await manager.query(
+          `INSERT INTO ${portal}employees (employee_id, company_id, first_name, middle_name, last_name, name_ext, sex, birth_date, mobile_number, email_address, photo_url, user_id_fk)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'user.png', ?);`,
+          [
+            randomUUID(),
+            companyId,
+            external.firstName.trim(),
+            (external.middleName ?? '').trim(),
+            external.lastName.trim(),
+            blankToNull(external.nameExtension),
+            external.sex ?? null,
+            external.birthDate ?? null,
+            external.mobileNumber ?? null,
+            email,
+            employeeId,
+          ],
+        );
+        const pdsCopied = await this.copyApplicantPdsToPortal(manager, applicant.externalApplicantId, employeeId);
+
+        // employee_monitoring
+        const leaveCredits = await this.addInitialCasualLeaveCredits(manager, employeeId, effectivityDate);
+        const employeeSchedule = await this.addEmployeeScheduleForRegistration(manager, employeeId, {
+          scheduleId: dto.scheduleId,
+          scheduleDateFrom: dto.scheduleDateFrom,
+          scheduleDateTo: dto.scheduleDateTo,
+          restDays: dto.restDays,
+        } as RegisterCasualJobOrderDto);
+
+        return {
+          employeeId,
+          companyId,
+          isExistingEmployee: false,
+          effectivityDate,
+          position: { _id: position._id, itemNumber: position.itemNumber, positionTitle: position.positionTitle },
+          email,
+          defaultPassword: password,
+          birthDate: external.birthDate ?? null,
+          leaveCredits,
+          employeeSchedule,
+          pdsCopied,
+        };
+      } finally {
+        await manager.query(`SELECT RELEASE_LOCK('hrms:register-employee');`);
+      }
+    });
+  }
+
+  /**
+   * The employee's current position before a promotion / transfer.
+   * Permanent (item number): archived - item number and title get "*" and keep the history (nosi_nosa, postings),
+   * the employee leaves it, and a vacant duplicate (same item number and title) takes its place with the same
+   * office / department / division, qualification standards, occupation and competency / proficiency levels
+   * (duties too). An OIC of the old position moves to the duplicate.
+   * Casual / job order (no item number): the employee just leaves it.
+   */
+  private async archivePreviousPosition(manager: EntityManager, employeeId: string) {
+    const [previous] = await manager.query(
+      `SELECT _id, item_number itemNumber, position_title positionTitle, nature_of_appointment natureOfAppointment
+         FROM plantilla_positions WHERE employee_id_fk = ? AND (item_number IS NULL OR item_number NOT LIKE '%*%') FOR UPDATE;`,
+      [employeeId],
+    );
+    if (!previous) return null;
+    if (!previous.itemNumber || previous.natureOfAppointment !== 'permanent') {
+      await manager.query(`UPDATE plantilla_positions SET employee_id_fk = NULL WHERE _id = ?;`, [previous._id]);
+      return { _id: previous._id, itemNumber: previous.itemNumber, positionTitle: previous.positionTitle, vacated: true, duplicateId: null };
+    }
+
+    const oldId: string = previous._id;
+    const newId = randomUUID();
+    await manager.query(
+      `INSERT INTO plantilla_positions (_id, item_number, position_title, salary_grade_id_fk, nature_of_appointment, employee_id_fk, step_increment_start, step_increment_end, daily_rate)
+       SELECT ?, item_number, position_title, salary_grade_id_fk, nature_of_appointment, NULL, step_increment_start, step_increment_end, daily_rate
+         FROM plantilla_positions WHERE _id = ?;`,
+      [newId, oldId],
+    );
+    await manager.query(`UPDATE plantilla_positions SET item_number = ?, position_title = ?, employee_id_fk = NULL WHERE _id = ?;`, [
+      archivedName(previous.itemNumber),
+      archivedName(previous.positionTitle),
+      oldId,
+    ]);
+
+    // office / department / division (an OIC of the old position moves to the duplicate)
+    const orgTables = [
+      ['office_positions', 'office_id_fk', 'office_positions_id_fk'],
+      ['department_positions', 'department_id_fk', 'department_positions_id_fk'],
+      ['division_positions', 'division_id_fk', 'division_positions_id_fk'],
+    ];
+    for (const [table, orgColumn, oicColumn] of orgTables) {
+      const links = await manager.query(`SELECT _id, summary, ${orgColumn} orgId FROM ${table} WHERE position_id_fk = ?;`, [oldId]);
+      for (const link of links) {
+        const linkId = randomUUID();
+        await manager.query(`INSERT INTO ${table} (_id, summary, position_id_fk, ${orgColumn}) VALUES (?, ?, ?, ?);`, [linkId, link.summary, newId, link.orgId]);
+        await manager.query(`UPDATE officer_in_charge SET ${oicColumn} = ? WHERE ${oicColumn} = ?;`, [linkId, link._id]);
+      }
+    }
+
+    // qualification standards
+    await manager.query(
+      `INSERT INTO qualification_standards (_id, position_id_fk, education, training, eligibility, experience)
+       SELECT UUID(), ?, education, training, eligibility, experience FROM qualification_standards WHERE position_id_fk = ?;`,
+      [newId, oldId],
+    );
+
+    // occupation -> competency / proficiency levels -> duties
+    const groups = await manager.query(`SELECT _id, occupation_id_fk occupationId FROM occupational_group WHERE position_id_fk = ?;`, [oldId]);
+    for (const group of groups) {
+      const groupId = randomUUID();
+      await manager.query(`INSERT INTO occupational_group (_id, occupation_id_fk, position_id_fk) VALUES (?, ?, ?);`, [groupId, group.occupationId, newId]);
+      const levelIds = new Map<string, string>();
+      const levels = await manager.query(`SELECT _id, proficiency_id_fk proficiencyId FROM position_competency_proficiency_level WHERE occupational_group_id_fk = ?;`, [group._id]);
+      for (const level of levels) {
+        const levelId = randomUUID();
+        levelIds.set(level._id, levelId);
+        await manager.query(`INSERT INTO position_competency_proficiency_level (_id, occupational_group_id_fk, proficiency_id_fk) VALUES (?, ?, ?);`, [
+          levelId,
+          groupId,
+          level.proficiencyId,
+        ]);
+        await manager.query(
+          `INSERT INTO position_duties_responsibilities (_id, duty, percentage, duty_type, position_competency_proficiency_level_id_fk)
+           SELECT UUID(), duty, percentage, duty_type, ? FROM position_duties_responsibilities WHERE position_competency_proficiency_level_id_fk = ?;`,
+          [levelId, level._id],
+        );
+      }
+      const duties = await manager.query(
+        `SELECT percentage, odr_id_fk odrId, duty_type dutyType, pcpl_id_fk pcplId FROM occupational_group_duties_responsibilities WHERE occupational_group_id_fk = ?;`,
+        [group._id],
+      );
+      for (const duty of duties) {
+        await manager.query(
+          `INSERT INTO occupational_group_duties_responsibilities (_id, percentage, occupational_group_id_fk, odr_id_fk, duty_type, pcpl_id_fk) VALUES (?, ?, ?, ?, ?, ?);`,
+          [randomUUID(), duty.percentage, groupId, duty.odrId, duty.dutyType, duty.pcplId ? levelIds.get(duty.pcplId) ?? duty.pcplId : null],
+        );
+      }
+    }
+
+    return {
+      _id: oldId,
+      itemNumber: archivedName(previous.itemNumber),
+      positionTitle: archivedName(previous.positionTitle),
+      vacated: false,
+      duplicateId: newId,
+      duplicateItemNumber: previous.itemNumber,
+    };
+  }
+
+  /**
+   * Overtime on or after the effectivity date: overtime_employee keeps the salary grade amount in effect on the
+   * planned date (nosi_nosa). Rows saved with the old salary are updated. Returns what changed.
+   */
+  private async adjustOvertimeSalaryAfter(manager: EntityManager, employeeId: string, effectivityDate: string) {
+    const ems = process.env.EMS_DB_NAME ?? 'employee_monitoring.';
+    const rows = (await manager.query(
+      `SELECT oe.overtime_employee_id overtimeEmployeeId, DATE_FORMAT(oa.planned_date, '%Y-%m-%d') plannedDate,
+              oe.salary_grade_amount oldAmount, get_nosi_nosa_salary_grade_amount(oe.employee_id_fk, oa.planned_date) newAmount
+         FROM ${ems}overtime_employee oe
+        INNER JOIN ${ems}overtime_application oa ON oa.overtime_application_id = oe.overtime_application_id_fk
+        WHERE oe.employee_id_fk = ? AND oa.planned_date >= ? AND oe.deleted_at IS NULL AND oa.deleted_at IS NULL;`,
+      [employeeId, effectivityDate],
+    )) as { overtimeEmployeeId: string; plannedDate: string; oldAmount: string | null; newAmount: string | null }[];
+
+    const changed = rows.filter((r) => r.newAmount !== null && Number(r.newAmount) > 0 && Number(r.oldAmount ?? 0) !== Number(r.newAmount));
+    for (const row of changed) {
+      await manager.query(`UPDATE ${ems}overtime_employee SET salary_grade_amount = ? WHERE overtime_employee_id = ?;`, [row.newAmount, row.overtimeEmployeeId]);
+    }
+    return changed.map((r) => ({ plannedDate: r.plannedDate, from: r.oldAmount === null ? null : Number(r.oldAmount), to: Number(r.newAmount) }));
+  }
+
+  /** Applicant PDS (hris_prod) -> Employee Portal PDS (portal_prod). Returns rows copied per table. */
+  private async copyApplicantPdsToPortal(manager: EntityManager, externalApplicantId: string, userId: string) {
+    const portal = process.env.PORTAL_DB_NAME ?? '';
+    const copied: Record<string, number> = {};
+
+    // portal columns that cannot be NULL and have no default: a missing applicant value is saved as '' / 0
+    const required = (await manager.query(
+      `SELECT table_name tableName, column_name columnName, data_type dataType FROM information_schema.columns
+        WHERE table_schema = ? AND table_name LIKE 'pds%' AND is_nullable = 'NO' AND column_default IS NULL AND extra NOT LIKE '%auto_increment%';`,
+      [portal.replace(/\.$/, '') || 'portal_prod'],
+    )) as { tableName: string; columnName: string; dataType: string }[];
+    const emptyValue = (dataType: string) => (/int|decimal|float|double|bit/.test(dataType) ? 0 : /date|time/.test(dataType) ? null : '');
+    const fill = (table: string, values: Record<string, unknown>, skip: string[]) => {
+      const out = { ...values };
+      for (const column of required.filter((r) => r.tableName === table && !skip.includes(r.columnName) && r.columnName !== 'user_id_fk'))
+        if (out[column.columnName] === null || out[column.columnName] === undefined) out[column.columnName] = emptyValue(column.dataType);
+      return out;
+    };
+
+    for (const table of PDS_COPY_TABLES) {
+      const portalColumns = Object.keys(table.columns);
+      const rows = await manager.query(
+        `SELECT ${portalColumns.map((c) => `${q(table.columns[c])} ${q(c)}`).join(', ')} FROM ${table.hris} WHERE external_applicant_id_fk = ?;`,
+        [externalApplicantId],
+      );
+      for (const row of rows) {
+        const values = fill(table.portal, row, table.portalId ? [table.portalId] : []);
+        if (table.portalId) values[table.portalId] = randomUUID();
+        values.user_id_fk = userId;
+        const columns = Object.keys(values);
+        await manager.query(`INSERT INTO ${portal}${table.portal} (${columns.map(q).join(', ')}) VALUES (${columns.map(() => '?').join(', ')});`, columns.map((c) => values[c]));
+      }
+      copied[table.portal] = rows.length;
+    }
+
+    // work experience, with its sheets (duties / accomplishments)
+    const weColumns = Object.keys(PDS_WORK_EXPERIENCE_COLUMNS);
+    const experiences = await manager.query(
+      `SELECT _id, ${weColumns.map((c) => `${q(PDS_WORK_EXPERIENCE_COLUMNS[c])} ${q(c)}`).join(', ')} FROM pds_work_experience WHERE external_applicant_id_fk = ?;`,
+      [externalApplicantId],
+    );
+    for (const experience of experiences) {
+      const experienceId = randomUUID();
+      const { _id: _ignored, ...experienceRow } = experience;
+      const values = fill('pds_work_experience', experienceRow, ['work_experience_id']);
+      values.work_experience_id = experienceId;
+      values.user_id_fk = userId;
+      const columns = Object.keys(values);
+      await manager.query(`INSERT INTO ${portal}pds_work_experience (${columns.map(q).join(', ')}) VALUES (${columns.map(() => '?').join(', ')});`, columns.map((c) => values[c]));
+      const sheets = await manager.query(
+        `SELECT _id, supervisor, office, posting_applicant_id_fk postingApplicantId FROM pds_work_experience_sheet_basic WHERE pds_work_experience_id_fk = ?;`,
+        [experience._id],
+      );
+      for (const sheet of sheets) {
+        const sheetId = randomUUID();
+        await manager.query(
+          `INSERT INTO ${portal}pds_work_experience_sheet_basic (basic_id, posting_applicant_id_fk, office, supervisor, pds_work_experience_id_fk) VALUES (?, ?, ?, ?, ?);`,
+          [sheetId, sheet.postingApplicantId, sheet.office ?? '', sheet.supervisor ?? '', experienceId],
+        );
+        await manager.query(
+          `INSERT INTO ${portal}pds_work_experience_sheet_duties (basic_id, duty, work_experience_sheet_basic_id_fk)
+           SELECT UUID(), duty, ? FROM pds_work_experience_sheet_duties WHERE work_experience_sheet_basic_id_fk = ?;`,
+          [sheetId, sheet._id],
+        );
+        await manager.query(
+          `INSERT INTO ${portal}pds_work_experience_sheet_accomplishments (basic_id, accomplishment, work_experience_sheet_basic_id_fk)
+           SELECT UUID(), accomplishment, ? FROM pds_work_experience_sheet_accomplishments WHERE work_experience_sheet_basic_id_fk = ?;`,
+          [sheetId, sheet._id],
+        );
+      }
+    }
+    copied.pds_work_experience = experiences.length;
+    return copied;
   }
 
   /** Active Job Order employees, for the "Casual from an existing Job Order employee" dropdown: { value, label } */

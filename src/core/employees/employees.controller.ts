@@ -4,6 +4,7 @@ import { EmployeesService } from './employees.service';
 import { NatureOfAppointment } from 'src/global/utils/enums/nature-of-appointment.enum';
 import { BasicEmployeeInfo } from './utils/employee.type';
 import { RegisterCasualJobOrderDto } from './utils/casual-job-order-registration.util';
+import { RegisterPermanentEmployeeDto } from './utils/permanent-registration.util';
 
 @Controller('employees')
 export class EmployeesController {
@@ -70,6 +71,16 @@ export class EmployeesController {
   }
 
   /** Casual / Job Order registration (hris_prod + Employee Portal account) */
+  @Get('permanent/accepted-applicants')
+  async getAcceptedApplicantsForRegistration() {
+    return await this.employeesService.getAcceptedApplicantsForRegistration();
+  }
+
+  @Post('permanent')
+  async registerPermanentEmployee(@Body() dto: RegisterPermanentEmployeeDto) {
+    return await this.employeesService.registerPermanentEmployee(dto);
+  }
+
   @Post('casual-job-order')
   async registerCasualJobOrder(@Body() dto: RegisterCasualJobOrderDto) {
     return await this.employeesService.registerCasualJobOrder(dto);
