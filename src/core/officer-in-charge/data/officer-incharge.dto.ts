@@ -7,4 +7,5 @@ export class OfficerInChargeDTO {
   employeeId: Employees;
   orgPositionId: DepartmentPositions | DivisionPositions | OfficePositions;
   orgType: string;
+  withRata?: boolean;
 }

@@ -1,5 +1,5 @@
 import { OfficerInChargeService } from './officer-in-charge.service';
-import { Body, Controller, Delete, Get, Param, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Patch } from '@nestjs/common';
 import { OfficerInChargeDTO } from './data/officer-incharge.dto';
 
 @Controller('officer-in-charge')
@@ -24,6 +24,11 @@ export class OfficerInChargeController {
   @Post()
   async addOfficerInCharge(@Body() oicDTO: OfficerInChargeDTO) {
     return await this.officerInChargeService.addOfficerInCharge(oicDTO);
+  }
+
+  @Patch(':_id/with-rata')
+  async setWithRata(@Param('_id') _id: string, @Body('withRata') withRata: boolean) {
+    return await this.officerInChargeService.setWithRata(_id, withRata);
   }
 
   @Delete(':_id')

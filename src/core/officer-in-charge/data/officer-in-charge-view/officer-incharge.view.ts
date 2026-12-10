@@ -11,7 +11,8 @@ import { ViewColumn, ViewEntity } from 'typeorm';
     COALESCE(oic.office_positions_id_fk, oic.department_positions_id_fk, oic.division_positions_id_fk) orgPositionId,
     get_role_by_org_position_id(COALESCE(oic.office_positions_id_fk, oic.department_positions_id_fk, oic.division_positions_id_fk)) oicPosition,
     get_employee_position(employee_id_fk) employeePosition,
-    get_employee_assignment(employee_id_fk) employeeOrg
+    get_employee_assignment(employee_id_fk) employeeOrg,
+    oic.with_rata withRata
   FROM officer_in_charge oic ORDER BY oic.created_at ASC;
     `,
 })
@@ -42,4 +43,7 @@ export class OfficerInChargeView {
 
   @ViewColumn()
   employeeOrg: string;
+
+  @ViewColumn()
+  withRata: number;
 }
