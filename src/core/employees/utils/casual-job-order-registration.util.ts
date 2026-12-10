@@ -2,7 +2,7 @@
  * Casual / Job Order registration helpers (HR 2026-11-11).
  *  - Employee No.: <current year>-<sequence>, the sequence is +1 from the latest employee number of that year,
  *    3 digits (2026-001, 2026-002, ... 2026-1000 after 999).
- *  - Default Employee Portal password: '@' + first name + employee no. (e.g. @Juan2026-042).
+ *  - Default Employee Portal password: '@' + first name + name extension (if any) + employee no. (lowercase, no dash: @juan2026042, @juanjr2026042).
  */
 
 export type CasualJobOrderNature = 'casual' | 'job order';
@@ -69,8 +69,17 @@ export function defaultEmailCandidates(firstName: string, middleName: string | n
   return list;
 }
 
-export function defaultPortalPassword(firstName: string, companyId: string): string {
-  return `@${(firstName ?? '').trim()}${companyId}`;
+/** lowercase, without spaces, dots, apostrophes and dashes (same as the bulk portal account creation) */
+const passwordPart = (v: string | null | undefined) => (v ?? '').toLowerCase().replace(/[\s.'’-]/g, '');
+
+/**
+ * Default Employee Portal password: '@' + first name + name extension (only when it has a value) + employee no.,
+ * all lowercase with no spaces, dots or dashes: @juan2026044, @juanjr2026044. Blank / null / 'N/A' extensions are left out.
+ */
+export function defaultPortalPassword(firstName: string, companyId: string, nameExtension?: string | null): string {
+  const ext = (nameExtension ?? '').trim();
+  const hasExt = ext !== '' && ext.toUpperCase() !== 'N/A';
+  return `@${passwordPart(firstName)}${hasExt ? passwordPart(ext) : ''}${passwordPart(companyId)}`;
 }
 
 /** returns the first validation problem, or null */

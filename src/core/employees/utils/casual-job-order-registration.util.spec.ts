@@ -7,7 +7,18 @@ describe('nextCompanyId', () => {
 });
 
 describe('defaultPortalPassword', () => {
-  it('@ + first name + employee no.', () => expect(defaultPortalPassword('Juan', '2026-042')).toBe('@Juan2026-042'));
+  it('lowercase, no dash, no name extension', () => expect(defaultPortalPassword('Juan', '2026-044')).toBe('@juan2026044'));
+  it('name extension only when it has a value', () => {
+    expect(defaultPortalPassword('Juan', '2026-044', 'Jr.')).toBe('@juanjr2026044');
+    expect(defaultPortalPassword('Juan', '2026-044', 'III')).toBe('@juaniii2026044');
+    expect(defaultPortalPassword('Juan', '2026-044', '')).toBe('@juan2026044');
+    expect(defaultPortalPassword('Juan', '2026-044', null)).toBe('@juan2026044');
+    expect(defaultPortalPassword('Juan', '2026-044', 'N/A')).toBe('@juan2026044');
+  });
+  it('spaces, dots and apostrophes removed', () => {
+    expect(defaultPortalPassword('John Mark', '2026-041')).toBe('@johnmark2026041');
+    expect(defaultPortalPassword("Ma. D'Lyn", '2026-045')).toBe('@madlyn2026045');
+  });
 });
 
 describe('validateRegistration', () => {

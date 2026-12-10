@@ -1209,7 +1209,7 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
    * Registers a Casual or Job Order employee (HR 2026-11-11), in one transaction:
    *  hris_prod:   employees (Employee No. = year-sequence), plantilla_positions (title, nature, daily rate),
    *               office/department/division_positions (designation), nosi_nosa (Job Order: 'active' + daily rate; Casual: 'approved nosa' + salary grade)
-   *  portal_prod: users (login: email + default password '@' + first name + employee no.), employees (profile)
+   *  portal_prod: users (login: email + default password '@' + first name + name extension (if any) + employee no., lowercase, no dash), employees (profile)
    *  employee_monitoring: employee schedule + rest days; Casual only: leave credits - Beginning Balance + FL 5, VL 0, SL 0, SPL 3, Wellness by months left
    */
   /**
@@ -1355,8 +1355,8 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
 
         // hris_prod
         await manager.query(
-          `INSERT INTO employees (_id, company_id, first_name, middle_name, last_name, name_extension, title_prefix, title_suffix, user_role)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+          `INSERT INTO employees (_id, company_id, first_name, middle_name, last_name, name_extension, title_prefix, title_suffix, user_role, signature_url)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'signature.png');`,
           [
             employeeId,
             companyId,
@@ -1386,7 +1386,7 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
         );
 
         // portal_prod
-        const password = defaultPortalPassword(dto.firstName, companyId);
+        const password = defaultPortalPassword(dto.firstName, companyId, dto.nameExtension);
         await manager.query(`INSERT INTO ${portal}users (user_id, email, password) VALUES (?, ?, ?);`, [employeeId, email, await argon.hash(password)]);
         await manager.query(
           `INSERT INTO ${portal}employees (employee_id, company_id, first_name, middle_name, last_name, name_ext, sex, birth_date, mobile_number, email_address, photo_url, user_id_fk)
@@ -1430,6 +1430,25 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
       if (Number(n) === 0) return { email, taken: false };
     }
     return { email: candidates[candidates.length - 1] ?? '', taken: candidates.length > 0 };
+  }
+
+  /**
+   * Resets an employee's Employee Portal password to the default (@juan2026044 / @juanjr2026044),
+   * e.g. when the password set at registration was changed by hand. Returns the login and the new password for HR.
+   */
+  async resetPortalPasswordToDefault(employeeId: string) {
+    const portal = process.env.PORTAL_DB_NAME ?? '';
+    const [employee] = await this.entityRepository.query(
+      `SELECT first_name firstName, name_extension nameExtension, company_id companyId FROM employees WHERE _id = ?;`,
+      [employeeId],
+    );
+    if (!employee) throw new HttpException('Employee not found.', HttpStatus.NOT_FOUND);
+    if (!employee.companyId) throw new HttpException('The employee has no Employee No.', HttpStatus.BAD_REQUEST);
+    const [user] = await this.entityRepository.query(`SELECT email FROM ${portal}users WHERE user_id = ?;`, [employeeId]);
+    if (!user) throw new HttpException('The employee has no Employee Portal account.', HttpStatus.NOT_FOUND);
+    const password = defaultPortalPassword(employee.firstName, employee.companyId, employee.nameExtension);
+    await this.entityRepository.query(`UPDATE ${portal}users SET password = ? WHERE user_id = ?;`, [await argon.hash(password), employeeId]);
+    return { employeeId, email: user.email, defaultPassword: password };
   }
 
   /** the Employee No. the next registration gets: +1 from the latest of this year (same rule as registerCasualJobOrder) */
