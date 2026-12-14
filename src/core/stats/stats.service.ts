@@ -1,11 +1,23 @@
 import { HttpException, HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
-import { lastValueFrom } from 'rxjs';
 import { MicroserviceType } from 'src/global/utils/enums/microservice-type.enum';
 import { ClientProxy } from '@nestjs/microservices';
 import { PrfTrailService } from '../document-tracking/prf/trail/prf-trail.service';
 import { getManager } from 'typeorm';
 import { OrganizationService } from '../organization/organization.service';
 import { EmployeesService } from '../employees/employees.service';
+import {
+  ACTIVE_PERSONNEL_SQL,
+  addToCount,
+  ageBracketOf,
+  AGE_BRACKETS,
+  breakdown,
+  capitalize,
+  emptyCount,
+  NATURE_ORDER,
+  OrgScope,
+  PersonnelRow,
+  positionLevelOf,
+} from './utils/sex-disaggregated.util';
 
 @Injectable()
 export class StatsService {
@@ -16,10 +28,10 @@ export class StatsService {
     private readonly employeesService: EmployeesService,
   ) {}
 
+  /** active personnel (no Board of Directors, no separated employees) */
   async countEmployees() {
     try {
-      const count = (await getManager().query('select count(employee_id_fk) as employeesTotal from plantilla_positions'))[0];
-      return { employeesTotal: parseInt(count.employeesTotal) };
+      return { employeesTotal: (await this.getActivePersonnel()).length };
     } catch (error) {
       Logger.error(error);
       throw new HttpException('Internal server error', HttpStatus.INTERNAL_SERVER_ERROR);
@@ -54,80 +66,58 @@ export class StatsService {
     }
   }
 
+  /** birthday celebrants of the current month among active personnel (separated employees are left out) */
   async findCurrentBirthdays() {
     try {
-      return await lastValueFrom(this.clientAuthn.send({ msg: 'get_employee_birthdays_for_the_current_month' }, ''));
+      const portal = process.env.PORTAL_DB_NAME ?? '';
+      const active = new Set((await this.getActivePersonnel()).map((r) => r.employeeId));
+      const rows = (await getManager().query(
+        `SELECT pe.user_id_fk id, get_employee_fullname(pe.user_id_fk) name, DATE_FORMAT(pe.birth_date, '%M %d, %Y') birthday, pe.photo_url picture
+           FROM ${portal}employees pe
+          WHERE MONTH(pe.birth_date) = MONTH(CURDATE())
+          ORDER BY DAY(pe.birth_date), name;`,
+      )) as { id: string; name: string; birthday: string; picture: string | null }[];
+      return rows.filter((r) => active.has(r.id));
     } catch (error) {
       Logger.error(error);
       throw new HttpException('Internal server error', HttpStatus.INTERNAL_SERVER_ERROR);
     }
   }
 
+  /** active personnel per nature of appointment */
   async countEmployeesByNatureOfAppointment() {
     try {
-      const count = await getManager().query(
-        'select nature_of_appointment as appointment, count (employee_id_fk) AS employeesTotal from plantilla_positions where nature_of_appointment != ? group by nature_of_appointment ',
-        ['board of directors'],
+      const rows = breakdown(await this.getActivePersonnel(), (r) =>
+        r.natureOfAppointment ? [r.natureOfAppointment, r.natureOfAppointment, NATURE_ORDER.indexOf(r.natureOfAppointment)] : null,
       );
-
-      const labels = count.map((items) => items.appointment);
-      const employeesTotal = count.map((items) => parseInt(items.employeesTotal));
-
-      return {
-        labels: labels,
-        data: employeesTotal,
-      };
+      return { labels: rows.map((r) => r.label), data: rows.map((r) => r.total) };
     } catch (error) {
       Logger.error(error);
       throw new HttpException('Bad request', HttpStatus.BAD_REQUEST);
     }
   }
 
+  /**
+   * Active personnel by sex per department (dashboard). Office-level staff are shown under their office; the Office of
+   * the General Manager includes the LEG department and the Office of the Board of Directors staff (as before).
+   */
   async countPersonnelPerDepartment() {
     try {
-      const organization = await this.organizationService.getAllDepartmentsAndOgm();
-
-      const result = await Promise.all(
-        organization.map(async (department) => {
-          const employees = await this.employeesService.getEmployeesByOrgId(department._id);
-
-          const genderCounts = { male: 0, female: 0 };
-
-          await Promise.all(
-            employees.map(async (employee) => {
-              const genderResponse = await lastValueFrom(this.clientAuthn.send({ msg: 'find_employee_gender_by_employee_id' }, employee.value));
-
-              if (genderResponse && genderResponse.sex) {
-                if (genderResponse.sex === 'Male') {
-                  genderCounts.male++;
-                } else if (genderResponse.sex === 'Female') {
-                  genderCounts.female++;
-                }
-              }
-            }),
-          );
-
-          return {
-            label: department.code,
-            gender: genderCounts,
-          };
-        }),
-      );
-
-      const labels = result.map((item) => item.label);
-      const maleData = result.map((item) => item.gender.male);
-      const femaleData = result.map((item) => item.gender.female);
+      const [rows, orgs] = await Promise.all([this.getActivePersonnel(), this.getOrgLookup()]);
+      const ogm = orgs.offices.find((o) => o.code === 'OGM');
+      const groups = breakdown(rows, (r) => {
+        const department = r.departmentId ? orgs.departmentById.get(r.departmentId) : null;
+        const office = r.officeId ? orgs.officeById.get(r.officeId) : null;
+        if (department && department.code !== 'LEG') return [department.code, department.code, 1];
+        if (ogm && (department?.code === 'LEG' || office?.code === 'OGM' || office?.code === 'BOD')) return [ogm.code, ogm.code, 2];
+        if (office) return [office.code, `${office.code} Office`, 3];
+        return ['none', 'No assignment', 3];
+      });
       return {
-        labels: labels,
+        labels: groups.map((g) => g.label),
         datasets: [
-          {
-            label: 'Male',
-            data: maleData,
-          },
-          {
-            label: 'Female',
-            data: femaleData,
-          },
+          { label: 'Male', data: groups.map((g) => g.male) },
+          { label: 'Female', data: groups.map((g) => g.female) },
         ],
       };
     } catch (error) {
@@ -136,9 +126,130 @@ export class StatsService {
     }
   }
 
+  /** active personnel by age bracket and sex */
   async countPersonnelByAgeBracket() {
     try {
-      return await lastValueFrom(this.clientAuthn.send({ msg: 'count_personnel_by_age_bracket' }, ''));
+      const rows = breakdown(await this.getActivePersonnel(), (r) => ageBracketOf(r.birthDate));
+      return {
+        labels: rows.map((r) => r.label),
+        datasets: [
+          { label: 'Male', data: rows.map((r) => r.male) },
+          { label: 'Female', data: rows.map((r) => r.female) },
+        ],
+      };
+    } catch (error) {
+      Logger.error(error);
+      throw new HttpException('Internal server error', HttpStatus.INTERNAL_SERVER_ERROR);
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------
+  // Sex-disaggregated data (Charts page)
+  // ------------------------------------------------------------------------------------------------
+
+  /** active personnel (see sex-disaggregated.util), optionally within an office / department / division */
+  async getActivePersonnel(scope: OrgScope = {}): Promise<PersonnelRow[]> {
+    const portal = process.env.PORTAL_DB_NAME ?? '';
+    const rows = (await getManager().query(ACTIVE_PERSONNEL_SQL(portal))) as PersonnelRow[];
+    return rows.filter(
+      (r) =>
+        (!scope.officeId || r.officeId === scope.officeId) &&
+        (!scope.departmentId || r.departmentId === scope.departmentId) &&
+        (!scope.divisionId || r.divisionId === scope.divisionId),
+    );
+  }
+
+  private async getOrgLookup() {
+    const [offices, departments, divisions] = await Promise.all([
+      getManager().query(`SELECT _id, name, code FROM office ORDER BY name;`),
+      getManager().query(`SELECT _id, name, code, office_id_fk officeId FROM departments ORDER BY name;`),
+      getManager().query(`SELECT _id, name, code, department_id_fk departmentId FROM divisions ORDER BY name;`),
+    ]);
+    return {
+      offices,
+      departments,
+      divisions,
+      officeById: new Map<string, { _id: string; name: string; code: string }>(offices.map((o) => [o._id, o])),
+      departmentById: new Map<string, { _id: string; name: string; code: string; officeId: string }>(departments.map((d) => [d._id, d])),
+      divisionById: new Map<string, { _id: string; name: string; code: string; departmentId: string }>(divisions.map((d) => [d._id, d])),
+    };
+  }
+
+  /** offices > departments > divisions, for the Charts filters */
+  async getOrgOptions() {
+    const orgs = await this.getOrgLookup();
+    return orgs.offices.map((o) => ({
+      _id: o._id,
+      name: o.name,
+      code: o.code,
+      departments: orgs.departments
+        .filter((d) => d.officeId === o._id)
+        .map((d) => ({
+          _id: d._id,
+          name: d.name,
+          code: d.code,
+          divisions: orgs.divisions.filter((v) => v.departmentId === d._id).map((v) => ({ _id: v._id, name: v.name, code: v.code })),
+        })),
+    }));
+  }
+
+  /**
+   * Sex-disaggregated personnel data for HR (Charts page), for all personnel or one office / department / division:
+   * totals, the units under the selection, nature of appointment, position level, age bracket and civil status.
+   */
+  async getSexDisaggregatedData(scope: OrgScope = {}) {
+    try {
+      const [rows, orgs] = await Promise.all([this.getActivePersonnel(scope), this.getOrgLookup()]);
+
+      let level: 'all' | 'office' | 'department' | 'division' = 'all';
+      let scopeName = 'All personnel';
+      if (scope.divisionId) {
+        level = 'division';
+        scopeName = orgs.divisionById.get(scope.divisionId)?.name ?? 'Division';
+      } else if (scope.departmentId) {
+        level = 'department';
+        scopeName = orgs.departmentById.get(scope.departmentId)?.name ?? 'Department';
+      } else if (scope.officeId) {
+        level = 'office';
+        scopeName = orgs.officeById.get(scope.officeId)?.name ?? 'Office';
+      }
+
+      // the units one level below the selection; staff directly under the selected unit are shown on their own
+      const orgUnits = breakdown(rows, (r) => {
+        if (level === 'all') {
+          const office = r.officeId ? orgs.officeById.get(r.officeId) : null;
+          return office ? [office._id, office.name, 0] : ['none', 'No assignment', 9];
+        }
+        if (level === 'office') {
+          const department = r.departmentId ? orgs.departmentById.get(r.departmentId) : null;
+          return department ? [department._id, department.name, 1] : ['direct', `${scopeName} (office staff)`, 0];
+        }
+        if (level === 'department') {
+          const division = r.divisionId ? orgs.divisionById.get(r.divisionId) : null;
+          return division ? [division._id, division.name, 1] : ['direct', `${scopeName} (department staff)`, 0];
+        }
+        return null;
+      });
+
+      const total = emptyCount();
+      rows.forEach((r) => addToCount(total, r.sex));
+
+      return {
+        asOf: new Date().toISOString().slice(0, 10),
+        scope: { level, name: scopeName, ...scope },
+        basis:
+          'Employees with a plantilla position (permanent, casual, job order), excluding the Board of Directors and separated employees; ' +
+          'counted in the office / department / division of their position. Sex and birth date: Employee Portal profile; civil status: PDS.',
+        total,
+        orgUnits,
+        natureOfAppointment: breakdown(rows, (r) =>
+          r.natureOfAppointment ? [r.natureOfAppointment, capitalize(r.natureOfAppointment), NATURE_ORDER.indexOf(r.natureOfAppointment)] : null,
+        ),
+        positionLevel: breakdown(rows, (r) => positionLevelOf(r)),
+        ageBracket: breakdown(rows, (r) => ageBracketOf(r.birthDate)),
+        ageBrackets: AGE_BRACKETS.map(([label]) => label),
+        civilStatus: breakdown(rows, (r) => (r.civilStatus ? [r.civilStatus, r.civilStatus, 0] : ['none', 'Not in PDS', 9])),
+      };
     } catch (error) {
       Logger.error(error);
       throw new HttpException('Internal server error', HttpStatus.INTERNAL_SERVER_ERROR);
