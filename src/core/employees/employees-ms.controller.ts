@@ -202,7 +202,9 @@ export class EmployeesMsController {
   @MessagePattern('create_employee')
   async addEmployee(employeeDto: EmployeeDTO) {
     try {
-      return await this.employeesService.saveEntity(employeeDto);
+      const employee = await this.employeesService.saveEntity(employeeDto);
+      EmployeesService.clearEmployeeListCache();
+      return employee;
     } catch (error) {
       throw new RpcException(error.message);
     }

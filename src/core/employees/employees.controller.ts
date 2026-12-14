@@ -16,14 +16,16 @@ export class EmployeesController {
     return await this.employeesService.getEmployeesByNameMatch(name);
   }
 
+  /** cached; ?refresh=true rebuilds the list */
   @Get('')
-  async getAllEmployeesList() {
-    return await this.employeesService.getAllEmployees();
+  async getAllEmployeesList(@Query('refresh') refresh?: string) {
+    return await this.employeesService.getAllEmployees(refresh === 'true');
   }
 
+  /** cached; ?refresh=true rebuilds the list */
   @Get('/inactive')
-  async getAllInactiveEmployeesList() {
-    return await this.employeesService.getAllInactiveEmployees();
+  async getAllInactiveEmployeesList(@Query('refresh') refresh?: string) {
+    return await this.employeesService.getAllInactiveEmployees(refresh === 'true');
   }
 
   @Get('test/test/test/test')

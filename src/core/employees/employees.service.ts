@@ -944,7 +944,46 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
     }
   }
 
-  async getAllEmployees() {
+  /**
+   * Employee lists (EMS and RSP "Employees" pages) are slow to build (assignment, schedule and photo per employee),
+   * so they are cached in memory. The cache is cleared when an employee is added (registration); ?refresh=true
+   * rebuilds a list on demand. Requests while a list is being built share the same build.
+   */
+  private static employeeListCache = new Map<'active' | 'inactive', Promise<unknown[]>>();
+
+  /** runs an "add employee" action; the employee lists are rebuilt on the next request once it succeeds */
+  private async withEmployeeListCacheCleared<T>(action: () => Promise<T>): Promise<T> {
+    const result = await action();
+    EmployeesService.clearEmployeeListCache();
+    return result;
+  }
+
+  static clearEmployeeListCache() {
+    EmployeesService.employeeListCache.clear();
+  }
+
+  private cachedEmployeeList(key: 'active' | 'inactive', load: () => Promise<unknown[]>, refresh = false) {
+    const cache = EmployeesService.employeeListCache;
+    if (refresh || !cache.has(key)) {
+      const build = load().catch((error) => {
+        // a failed build is not kept
+        if (cache.get(key) === build) cache.delete(key);
+        throw error;
+      });
+      cache.set(key, build);
+    }
+    return cache.get(key);
+  }
+
+  async getAllEmployees(refresh = false) {
+    return await this.cachedEmployeeList('active', () => this.loadAllEmployees(), refresh);
+  }
+
+  async getAllInactiveEmployees(refresh = false) {
+    return await this.cachedEmployeeList('inactive', () => this.loadAllInactiveEmployees(), refresh);
+  }
+
+  private async loadAllEmployees() {
     try {
       const empPositions = await this.employeeRepository
         .createQueryBuilder('emp')
@@ -1026,7 +1065,7 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
    * effectivity_date, permanently marks the employee as inactive here —
    * a later non-inactive entry does not reverse it.
    */
-  async getAllInactiveEmployees() {
+  private async loadAllInactiveEmployees() {
     try {
       const empPositions = await this.employeeRepository
         .createQueryBuilder('emp')
@@ -1269,6 +1308,10 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
   }
 
   async registerCasualJobOrder(dto: RegisterCasualJobOrderDto) {
+    return this.withEmployeeListCacheCleared(() => this._registerCasualJobOrder(dto));
+  }
+
+  private async _registerCasualJobOrder(dto: RegisterCasualJobOrderDto) {
     const problem = validateRegistration(dto);
     if (problem) throw new HttpException(problem, HttpStatus.BAD_REQUEST);
 
@@ -1488,6 +1531,10 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
    * Effectivity date: the posting's effectivity date.
    */
   async registerPermanentEmployee(dto: RegisterPermanentEmployeeDto) {
+    return this.withEmployeeListCacheCleared(() => this._registerPermanentEmployee(dto));
+  }
+
+  private async _registerPermanentEmployee(dto: RegisterPermanentEmployeeDto) {
     if (!dto || !dto.postingApplicantId) throw new HttpException('Please select an applicant.', HttpStatus.BAD_REQUEST);
     const portal = process.env.PORTAL_DB_NAME ?? '';
     const ems = process.env.EMS_DB_NAME ?? 'employee_monitoring.';
@@ -1894,6 +1941,10 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
   }
 
   async addEmployeeWithRegisterLink(employeeDto: EmployeeDTO) {
+    return this.withEmployeeListCacheCleared(() => this._addEmployeeWithRegisterLink(employeeDto));
+  }
+
+  private async _addEmployeeWithRegisterLink(employeeDto: EmployeeDTO) {
     //
     try {
       const position = await this.plantillaPositionsService.entityRepository.findOne({
