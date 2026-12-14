@@ -40,6 +40,21 @@ import {
 } from './utils/casual-job-order-registration.util';
 import { archivedName, PDS_COPY_TABLES, PDS_WORK_EXPERIENCE_COLUMNS, q, RegisterPermanentEmployeeDto, validatePermanentRegistration } from './utils/permanent-registration.util';
 
+/**
+ * Position an accepted applicant goes to (SQL, aliases pa / vpp): the vacant plantilla position with the item number
+ * of the applicant's position description form (DBM-CSC details); without that form, the posting's only vacant position.
+ */
+const ACCEPTED_APPLICANT_POSITION_ID_SQL = `COALESCE(
+  (SELECT p1._id FROM position_description_form_basic pdf
+     INNER JOIN plantilla_positions p1 ON p1.item_number = pdf.item_number AND p1.employee_id_fk IS NULL
+    WHERE pdf.posting_applicants_id_fk = pa._id LIMIT 1),
+  (SELECT MIN(p2._id) FROM vpp_positions vp
+     INNER JOIN plantilla_positions p2 ON p2._id = vp.prf_positions_positions_id_fk AND p2.employee_id_fk IS NULL
+    WHERE vp.vacant_position_posting_id_fk = vpp._id
+      AND NOT EXISTS (SELECT 1 FROM position_description_form_basic pdf2 WHERE pdf2.posting_applicants_id_fk = pa._id AND pdf2.item_number IS NOT NULL)
+   HAVING COUNT(*) = 1)
+)`;
+
 @Injectable()
 export class EmployeesService extends BaseEntityCrudService<Employees> {
   constructor(
@@ -1612,8 +1627,7 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
              cur.nature_of_appointment currentNatureOfAppointment
         FROM posting_applicants pa
        INNER JOIN vacant_position_posting vpp ON vpp._id = pa.vacant_position_posting_id_fk
-       INNER JOIN position_description_form_basic pdfb ON pdfb.posting_applicants_id_fk = pa._id
-       INNER JOIN plantilla_positions pp ON pp.item_number = pdfb.item_number AND pp.employee_id_fk IS NULL
+       INNER JOIN plantilla_positions pp ON pp._id = ${ACCEPTED_APPLICANT_POSITION_ID_SQL}
         LEFT JOIN employees e ON e._id = pa.employee_id_fk
         LEFT JOIN external_applicants ea ON ea._id = pa.external_applicant_id_fk
         LEFT JOIN plantilla_positions cur ON cur.employee_id_fk = pa.employee_id_fk AND (cur.item_number IS NULL OR cur.item_number NOT LIKE '%*%')
@@ -1653,29 +1667,32 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
       try {
         const [applicant] = await manager.query(
           `SELECT pa._id, pa.applicant_status status, pa.employee_id_fk employeeId, pa.external_applicant_id_fk externalApplicantId,
-                  DATE_FORMAT(vpp.effectivity_date, '%Y-%m-%d') effectivityDate, pdfb.item_number itemNumber
+                  DATE_FORMAT(vpp.effectivity_date, '%Y-%m-%d') effectivityDate, ${ACCEPTED_APPLICANT_POSITION_ID_SQL} positionId
              FROM posting_applicants pa
             INNER JOIN vacant_position_posting vpp ON vpp._id = pa.vacant_position_posting_id_fk
-             LEFT JOIN position_description_form_basic pdfb ON pdfb.posting_applicants_id_fk = pa._id
             WHERE pa._id = ?;`,
           [dto.postingApplicantId],
         );
         if (!applicant) throw new HttpException('Applicant not found.', HttpStatus.NOT_FOUND);
         if (applicant.status !== 'Accepted') throw new HttpException('The applicant has not accepted the position.', HttpStatus.BAD_REQUEST);
-        if (!applicant.itemNumber) throw new HttpException('The applicant has no position description form (item number).', HttpStatus.BAD_REQUEST);
+        if (!applicant.positionId)
+          throw new HttpException(
+            'No vacant position found for the applicant: add the DBM-CSC details (item number) in Results of Hiring, or the position is already filled.',
+            HttpStatus.BAD_REQUEST,
+          );
         if (!applicant.effectivityDate) throw new HttpException('The effectivity date of the posting is not set yet.', HttpStatus.BAD_REQUEST);
 
         const isNewEmployee = !applicant.employeeId;
         const problem = validatePermanentRegistration(dto, isNewEmployee);
         if (problem) throw new HttpException(problem, HttpStatus.BAD_REQUEST);
 
-        // the position: same item number, still vacant (locked until the transaction ends)
+        // the position, still vacant (locked until the transaction ends)
         const [position] = await manager.query(
           `SELECT _id, item_number itemNumber, position_title positionTitle, salary_grade_id_fk salaryGradeId, nature_of_appointment natureOfAppointment
-             FROM plantilla_positions WHERE item_number = ? AND employee_id_fk IS NULL FOR UPDATE;`,
-          [applicant.itemNumber],
+             FROM plantilla_positions WHERE _id = ? AND employee_id_fk IS NULL FOR UPDATE;`,
+          [applicant.positionId],
         );
-        if (!position) throw new HttpException(`Position ${applicant.itemNumber} is not vacant (already registered?).`, HttpStatus.CONFLICT);
+        if (!position) throw new HttpException('The position is no longer vacant (already registered?).', HttpStatus.CONFLICT);
         const [{ salaryGrade }] = await manager.query(`SELECT get_plantilla_salary_grade(?) salaryGrade;`, [position._id]);
         const userRole = this.getUserRole(parseInt(salaryGrade));
         const effectivityDate: string = applicant.effectivityDate;
