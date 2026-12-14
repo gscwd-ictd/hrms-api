@@ -996,12 +996,21 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
     const fileName = employeeImageFileName(kind, employee);
     const directory = IMAGE_UPLOAD_DIR();
     const filePath = join(directory, fileName);
+    // written to a temporary file, then renamed over the old one: an existing file of the same name that was copied in
+    // by another user (e.g. root, so hrms-api cannot write into it) is still replaced, since the folder is writable
+    const tempPath = join(directory, `.${fileName}.${process.pid}.${Date.now()}.tmp`);
     try {
       await fs.mkdir(directory, { recursive: true });
-      await fs.writeFile(filePath, image, { mode: IMAGE_FILE_MODE });
-      await fs.chmod(filePath, IMAGE_FILE_MODE); // the umask may have removed bits on write
+      await fs.writeFile(tempPath, image, { mode: IMAGE_FILE_MODE });
+      await fs.chmod(tempPath, IMAGE_FILE_MODE); // the umask may have removed bits on write
+      await fs.rename(tempPath, filePath);
     } catch (error) {
-      throw new HttpException(`The image could not be saved on the server (${error.code ?? error.message}).`, HttpStatus.INTERNAL_SERVER_ERROR);
+      await fs.unlink(tempPath).catch(() => null);
+      new Logger('EmployeeImageUpload').error(`cannot write ${filePath}: ${error.code ?? ''} ${error.message}`);
+      throw new HttpException(
+        `The image could not be saved on the server (${error.code ?? error.message}): ${directory} must be writable by the hrms-api user.`,
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
     }
 
     if (kind === 'photo') await this.entityRepository.query(`UPDATE ${portal}employees SET photo_url = ? WHERE user_id_fk = ?;`, [fileName, employeeId]);
