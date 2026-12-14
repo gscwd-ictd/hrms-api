@@ -300,7 +300,8 @@ export class UsersService extends BaseEntityCrudService<Users> {
 
       const userAccessResult = await this.entityRepository.query(
         `SELECT 
-        CONCAT(UPPER(SUBSTRING((REPLACE(REPLACE(m.url,'/',''),'-','_')),1,1)),LOWER(SUBSTRING((REPLACE(REPLACE(m.url,'/',''),'-','_')),2))) userAccess 
+        CONCAT(UPPER(SUBSTRING((REPLACE(REPLACE(m.url,'/',''),'-','_')),1,1)),LOWER(SUBSTRING((REPLACE(REPLACE(m.url,'/',''),'-','_')),2))) userAccess,
+        m.app app
                  FROM user_roles ur 
         INNER JOIN users u ON u._id = ur.user_id_fk 
         INNER JOIN modules m ON m._id = ur.module_id_fk 
@@ -314,6 +315,15 @@ export class UsersService extends BaseEntityCrudService<Users> {
           return { I: 'access', this: userAccessItems.userAccess };
         }),
       );
+
+      // access per app (rsp / ems / lnd): the same url in two apps (e.g. /system-logs, /employees, /charts) gives the
+      // same permission name, so an app must use its own list - userAccess (all apps) is kept for older clients
+      const appAccess: Record<string, { I: string; this: string }[]> = {};
+      for (const item of userAccessResult as { userAccess: string; app: string }[]) {
+        const app = item.app || 'other';
+        if (!appAccess[app]) appAccess[app] = [];
+        if (!appAccess[app].some((a) => a.this === item.userAccess)) appAccess[app].push({ I: 'access', this: item.userAccess });
+      }
 
       const photoUrl = await this.employeesService.getEmployeePhotoUrl(_id);
 
@@ -329,6 +339,7 @@ export class UsersService extends BaseEntityCrudService<Users> {
         photoUrl,
         ...userDetails,
         userAccess,
+        appAccess,
         isSuperUser: false,
         salaryGradeAmount: salaryGrade.monthlyRate,
       };

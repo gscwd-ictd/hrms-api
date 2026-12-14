@@ -14,6 +14,9 @@ import {
   capitalize,
   emptyCount,
   NATURE_ORDER,
+  OIC_MANAGERIAL_SQL,
+  OicRow,
+  oicPositionOf,
   OrgScope,
   PersonnelRow,
   positionLevelOf,
@@ -159,6 +162,18 @@ export class StatsService {
     );
   }
 
+  /** officers-in-charge of managerial positions, optionally within the office / department / division they are OIC of */
+  async getOicManagerial(scope: OrgScope = {}): Promise<OicRow[]> {
+    const portal = process.env.PORTAL_DB_NAME ?? '';
+    const rows = (await getManager().query(OIC_MANAGERIAL_SQL(portal))) as OicRow[];
+    return rows.filter(
+      (r) =>
+        (!scope.officeId || r.officeId === scope.officeId) &&
+        (!scope.departmentId || r.departmentId === scope.departmentId) &&
+        (!scope.divisionId || r.divisionId === scope.divisionId),
+    );
+  }
+
   private async getOrgLookup() {
     const [offices, departments, divisions] = await Promise.all([
       getManager().query(`SELECT _id, name, code FROM office ORDER BY name;`),
@@ -199,7 +214,7 @@ export class StatsService {
    */
   async getSexDisaggregatedData(scope: OrgScope = {}) {
     try {
-      const [rows, orgs] = await Promise.all([this.getActivePersonnel(scope), this.getOrgLookup()]);
+      const [rows, orgs, oics] = await Promise.all([this.getActivePersonnel(scope), this.getOrgLookup(), this.getOicManagerial(scope)]);
 
       let level: 'all' | 'office' | 'department' | 'division' = 'all';
       let scopeName = 'All personnel';
@@ -248,6 +263,20 @@ export class StatsService {
         positionLevel: breakdown(rows, (r) => positionLevelOf(r)),
         ageBracket: breakdown(rows, (r) => ageBracketOf(r.birthDate)),
         ageBrackets: AGE_BRACKETS.map(([label]) => label),
+        // managerial positions: held (SG 24 and up) and officers-in-charge
+        oicManagerial: breakdown(oics as unknown as PersonnelRow[], (r) => oicPositionOf((r as unknown as OicRow).oicPosition)),
+        oicList: oics
+          .map((o) => ({ employeeName: o.employeeName, oicPosition: o.oicPosition, oicOrgName: o.oicOrgName, sex: o.sex }))
+          .sort((a, b) => oicPositionOf(a.oicPosition)[2] - oicPositionOf(b.oicPosition)[2] || String(a.oicOrgName).localeCompare(String(b.oicOrgName))),
+        managerialLeadership: (() => {
+          const held = rows.filter((r) => positionLevelOf(r)[0] === 'managerial');
+          const all = [...held.map((r) => ({ ...r, group: 'held' })), ...oics.map((o) => ({ ...(o as unknown as PersonnelRow), group: 'oic' }))];
+          return breakdown(all, (r) =>
+            (r as PersonnelRow & { group: string }).group === 'held'
+              ? ['held', 'Managerial positions held (SG 24 and up)', 0]
+              : ['oic', 'Officers-in-Charge of managerial positions', 1],
+          );
+        })(),
         civilStatus: breakdown(rows, (r) => (r.civilStatus ? [r.civilStatus, r.civilStatus, 0] : ['none', 'Not in PDS', 9])),
       };
     } catch (error) {
