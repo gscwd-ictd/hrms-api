@@ -213,7 +213,9 @@ export class EmployeesMsController {
   @MessagePattern('update_employee')
   async updateEmployee(employeeDto: EmployeeDTO) {
     try {
-      return await this.employeesService.updateEntity(employeeDto);
+      const updated = await this.employeesService.updateEntity(employeeDto);
+      EmployeesService.clearEmployeeListCache();
+      return updated;
     } catch (error) {
       throw new RpcException(error.message);
     }
@@ -222,7 +224,9 @@ export class EmployeesMsController {
   @MessagePattern('delete_employee')
   async removeEmployee(_id: string) {
     try {
-      return await this.employeesService.removeEntity(_id);
+      const removed = await this.employeesService.removeEntity(_id);
+      EmployeesService.clearEmployeeListCache();
+      return removed;
     } catch (error) {
       throw new RpcException(error.message);
     }

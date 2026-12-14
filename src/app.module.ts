@@ -5,6 +5,7 @@ import { TypeOrmConfig } from './global/utils/config-classes/typeorm.config';
 import { modules } from './global/utils/arrays/app-modules';
 import { join } from 'path';
 import { UserlogsMiddleware } from './global/user-logs/middlewares/user-logs.middleware';
+import { EmployeeListCacheMiddleware } from './core/employees/middlewares/employee-list-cache.middleware';
 
 @Module({
   imports: [
@@ -18,5 +19,6 @@ import { UserlogsMiddleware } from './global/user-logs/middlewares/user-logs.mid
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
     consumer.apply(UserlogsMiddleware).forRoutes('*');
+    consumer.apply(EmployeeListCacheMiddleware).forRoutes('*');
   }
 }

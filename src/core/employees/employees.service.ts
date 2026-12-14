@@ -946,7 +946,8 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
 
   /**
    * Employee lists (EMS and RSP "Employees" pages) are slow to build (assignment, schedule and photo per employee),
-   * so they are cached in memory. The cache is cleared when an employee is added (registration); ?refresh=true
+   * so they are cached in memory. The cache is cleared when an employee is added (registration), edited or separated
+   * (EmployeeListCacheMiddleware: changes to employees, 201, NOSI/NOSA, plantilla, assignments); ?refresh=true
    * rebuilds a list on demand. Requests while a list is being built share the same build.
    */
   private static employeeListCache = new Map<'active' | 'inactive', Promise<unknown[]>>();
