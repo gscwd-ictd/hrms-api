@@ -1,4 +1,6 @@
-import { Body, Controller, Get, HttpException, HttpStatus, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpException, HttpStatus, Param, Post, Put, Query, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { MAX_IMAGE_BYTES } from './utils/employee-image.util';
 import { EmployeeDTO, UpdateBasicEmployeeInfoDto } from 'src/core/employees/data/dtos/employee.dto';
 import { EmployeesService } from './employees.service';
 import { NatureOfAppointment } from 'src/global/utils/enums/nature-of-appointment.enum';
@@ -16,14 +18,16 @@ export class EmployeesController {
     return await this.employeesService.getEmployeesByNameMatch(name);
   }
 
+  /** cached; ?refresh=true rebuilds the list */
   @Get('')
-  async getAllEmployeesList() {
-    return await this.employeesService.getAllEmployees();
+  async getAllEmployeesList(@Query('refresh') refresh?: string) {
+    return await this.employeesService.getAllEmployees(refresh === 'true');
   }
 
+  /** cached; ?refresh=true rebuilds the list */
   @Get('/inactive')
-  async getAllInactiveEmployeesList() {
-    return await this.employeesService.getAllInactiveEmployees();
+  async getAllInactiveEmployeesList(@Query('refresh') refresh?: string) {
+    return await this.employeesService.getAllInactiveEmployees(refresh === 'true');
   }
 
   @Get('test/test/test/test')
@@ -119,6 +123,26 @@ export class EmployeesController {
   @Get('/:employee_id/company-id')
   async getCompanyIdByEmployeeId(@Param('employee_id') employeeId: string) {
     return await this.employeesService.getCompanyIdByEmployeeId(employeeId);
+  }
+
+  /** photo and signature file names (employee details header) */
+  @Get(':employee_id/photo-signature')
+  async getEmployeePhotoAndSignature(@Param('employee_id') employeeId: string) {
+    return await this.employeesService.getEmployeePhotoAndSignature(employeeId);
+  }
+
+  /** upload the employee photo (multipart, field "file"; JPG / PNG / WEBP up to 5 MB) */
+  @Put(':employee_id/photo')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_IMAGE_BYTES } }))
+  async uploadEmployeePhoto(@Param('employee_id') employeeId: string, @UploadedFile() file: Express.Multer.File) {
+    return await this.employeesService.uploadEmployeeImage(employeeId, 'photo', file);
+  }
+
+  /** upload the employee signature (multipart, field "file"; JPG / PNG / WEBP up to 5 MB) */
+  @Put(':employee_id/signature')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_IMAGE_BYTES } }))
+  async uploadEmployeeSignature(@Param('employee_id') employeeId: string, @UploadedFile() file: Express.Multer.File) {
+    return await this.employeesService.uploadEmployeeImage(employeeId, 'signature', file);
   }
 
   @Get(':id')
