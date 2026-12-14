@@ -963,7 +963,7 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
   /**
    * Saves an uploaded photo / signature in the image server folder (0755) and stores the file name:
    * photo -> portal_prod.employees.photo_url (600 x 600 .jpg, JASSEM-TALIB.jpg),
-   * signature -> hris_prod.employees.signature_url (816 x 838 .png, JASSEM-TALIB-SIGNATURE.png).
+   * signature -> hris_prod.employees.signature_url (600 x 600 .png, JASSEM-TALIB-SIGNATURE.png).
    * JPG / PNG (checked from the file content), at most 5 MB. Name: first + last name + extension (JUAN-DELA-CRUZ-JR.jpg).
    * The employee's previous file is deleted (not a default image, not used by another employee).
    */
