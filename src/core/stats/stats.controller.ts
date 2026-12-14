@@ -1,4 +1,4 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Query } from '@nestjs/common';
 import { StatsService } from './stats.service';
 
 @Controller({ path: 'stats' })
@@ -38,5 +38,17 @@ export class StatsController {
   @Get('count/age')
   async countPersonnelByAgeBracket() {
     return await this.statsService.countPersonnelByAgeBracket();
+  }
+
+  /** offices > departments > divisions (Charts filters) */
+  @Get('org-options')
+  async getOrgOptions() {
+    return await this.statsService.getOrgOptions();
+  }
+
+  /** sex-disaggregated personnel data (Charts), optionally for one office / department / division */
+  @Get('sex-disaggregated')
+  async getSexDisaggregatedData(@Query('officeId') officeId?: string, @Query('departmentId') departmentId?: string, @Query('divisionId') divisionId?: string) {
+    return await this.statsService.getSexDisaggregatedData({ officeId, departmentId, divisionId });
   }
 }
