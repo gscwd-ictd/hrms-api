@@ -18,6 +18,18 @@ import { BasicEmployeeInfo } from './utils/employee.type';
 import { NosiNosaStatus } from 'src/core/salary-grade/utils/types/salary-grade.type';
 import { randomUUID } from 'crypto';
 import * as argon from 'argon2';
+import { promises as fs } from 'fs';
+import { join } from 'path';
+import {
+  detectImageExtension,
+  EmployeeImageKind,
+  employeeImageFileName,
+  isReplaceableImageFile,
+  toEmployeeImage,
+  IMAGE_FILE_MODE,
+  IMAGE_UPLOAD_DIR,
+  MAX_IMAGE_BYTES,
+} from './utils/employee-image.util';
 import {
   defaultEmailCandidates,
   defaultPortalPassword,
@@ -928,6 +940,92 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
     } catch (error) {
       return null;
     }
+  }
+
+  /** photo (Employee Portal profile) and signature file names of an employee */
+  async getEmployeePhotoAndSignature(employeeId: string) {
+    const portal = process.env.PORTAL_DB_NAME ?? '';
+    const [employee] = await this.entityRepository.query(
+      `SELECT e._id employeeId, e.signature_url signatureUrl, pe.photo_url photoUrl, pe.employee_id portalEmployeeId
+         FROM employees e LEFT JOIN ${portal}employees pe ON pe.user_id_fk = e._id
+        WHERE e._id = ?;`,
+      [employeeId],
+    );
+    if (!employee) throw new HttpException('Employee not found.', HttpStatus.NOT_FOUND);
+    return {
+      employeeId,
+      photoUrl: employee.photoUrl ?? null,
+      signatureUrl: employee.signatureUrl ?? null,
+      hasPortalAccount: !!employee.portalEmployeeId,
+    };
+  }
+
+  /**
+   * Saves an uploaded photo / signature in the image server folder (0755) and stores the file name:
+   * photo -> portal_prod.employees.photo_url (600 x 600 .jpg, JASSEM-TALIB.jpg),
+   * signature -> hris_prod.employees.signature_url (816 x 838 .png, JASSEM-TALIB-SIGNATURE.png).
+   * JPG / PNG (checked from the file content), at most 5 MB. Name: first + last name + extension (JUAN-DELA-CRUZ-JR.jpg).
+   * The employee's previous file is deleted (not a default image, not used by another employee).
+   */
+  async uploadEmployeeImage(employeeId: string, kind: EmployeeImageKind, file?: { buffer?: Buffer; size?: number }) {
+    if (!file || !file.buffer || !file.buffer.length) throw new HttpException('Please choose an image file.', HttpStatus.BAD_REQUEST);
+    if ((file.size ?? file.buffer.length) > MAX_IMAGE_BYTES) throw new HttpException('The image must be 5 MB or smaller.', HttpStatus.BAD_REQUEST);
+    if (!detectImageExtension(file.buffer)) throw new HttpException('Only JPG or PNG images can be uploaded.', HttpStatus.BAD_REQUEST);
+
+    const portal = process.env.PORTAL_DB_NAME ?? '';
+    const [employee] = await this.entityRepository.query(
+      `SELECT e.company_id companyId, e.first_name firstName, e.last_name lastName, e.name_extension nameExtension,
+              e.signature_url signatureUrl, pe.employee_id portalEmployeeId, pe.photo_url photoUrl
+         FROM employees e LEFT JOIN ${portal}employees pe ON pe.user_id_fk = e._id
+        WHERE e._id = ?;`,
+      [employeeId],
+    );
+    if (!employee) throw new HttpException('Employee not found.', HttpStatus.NOT_FOUND);
+    if (kind === 'photo' && !employee.portalEmployeeId)
+      throw new HttpException('The employee has no Employee Portal profile for the photo.', HttpStatus.BAD_REQUEST);
+
+    if (!employee.firstName || !employee.lastName) throw new HttpException('The employee has no first / last name for the file name.', HttpStatus.BAD_REQUEST);
+
+    let image: Buffer;
+    try {
+      image = await toEmployeeImage(kind, file.buffer);
+    } catch (error) {
+      throw new HttpException('The image could not be read. Please use a JPG or PNG file.', HttpStatus.BAD_REQUEST);
+    }
+
+    const fileName = employeeImageFileName(kind, employee);
+    const directory = IMAGE_UPLOAD_DIR();
+    const filePath = join(directory, fileName);
+    try {
+      await fs.mkdir(directory, { recursive: true });
+      await fs.writeFile(filePath, image, { mode: IMAGE_FILE_MODE });
+      await fs.chmod(filePath, IMAGE_FILE_MODE); // the umask may have removed bits on write
+    } catch (error) {
+      throw new HttpException(`The image could not be saved on the server (${error.code ?? error.message}).`, HttpStatus.INTERNAL_SERVER_ERROR);
+    }
+
+    if (kind === 'photo') await this.entityRepository.query(`UPDATE ${portal}employees SET photo_url = ? WHERE user_id_fk = ?;`, [fileName, employeeId]);
+    else await this.entityRepository.query(`UPDATE employees SET signature_url = ? WHERE _id = ?;`, [fileName, employeeId]);
+
+    // the old photo / signature (e.g. ABAN.jpg) is deleted, unless it is a default image or another employee uses it
+    const previousFile = kind === 'photo' ? employee.photoUrl : employee.signatureUrl;
+    let replacedFile: string | null = null;
+    if (isReplaceableImageFile(previousFile, fileName)) {
+      const [{ n }] = await this.entityRepository.query(
+        `SELECT (SELECT COUNT(*) FROM ${portal}employees WHERE photo_url = ?) + (SELECT COUNT(*) FROM employees WHERE signature_url = ?) n;`,
+        [previousFile, previousFile],
+      );
+      if (Number(n) === 0) {
+        try {
+          await fs.unlink(join(directory, previousFile));
+          replacedFile = previousFile;
+        } catch {
+          // already gone or not deletable: the new file is saved either way
+        }
+      }
+    }
+
+    return { employeeId, kind, fileName, replacedFile, ...(kind === 'photo' ? { photoUrl: fileName } : { signatureUrl: fileName }) };
   }
 
   async getEmployeePhotoUrlFromPortal(employeeId: string) {
