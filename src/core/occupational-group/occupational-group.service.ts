@@ -57,6 +57,15 @@ export class OccupationalGroupService extends BaseEntityCrudService<Occupational
       .addSelect('pp.nature_of_appointment', 'natureOfAppointment')
       .addSelect('sg.salary_grade', 'salaryGrade')
       .addSelect('sg.amount', 'actualSalary')
+      // functional competencies set for the position (Position Competencies tab highlights the ones without)
+      .addSelect(
+        `(SELECT COUNT(*) FROM position_competency_proficiency_level l
+            INNER JOIN proficiency p ON p._id = l.proficiency_id_fk
+            INNER JOIN competency_model cm ON cm._id = p.competency_id_fk
+            INNER JOIN domain d ON d._id = cm.domain_id_fk
+          WHERE l.occupational_group_id_fk = og._id AND d.type = 'Functional')`,
+        'functionalCompetencies',
+      )
       .innerJoin('occupations', 'o', 'o._id = og.occupation_id_fk')
       .innerJoin('plantilla_positions', 'pp', 'pp._id = og.position_id_fk')
       .innerJoin('salary_grade', 'sg', 'sg._id = pp.salary_grade_id_fk')
