@@ -116,3 +116,43 @@ export const capitalize = (value: string | null | undefined) =>
     .split(' ')
     .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : w))
     .join(' ');
+
+/**
+ * Officers-in-charge of managerial positions (GM, AGM, Department / Division Manager), separated employees left out.
+ * The office / department / division is the unit they are OIC of.
+ */
+export const OIC_MANAGERIAL_SQL = (portal: string) => `
+  SELECT oic.employee_id_fk employeeId,
+         get_employee_fullname2(oic.employee_id_fk) employeeName,
+         get_role_by_org_position_id(COALESCE(oic.office_positions_id_fk, oic.department_positions_id_fk, oic.division_positions_id_fk)) oicPosition,
+         get_org_name_by_org_position_id(COALESCE(oic.office_positions_id_fk, oic.department_positions_id_fk, oic.division_positions_id_fk)) oicOrgName,
+         COALESCE(op.office_id_fk, d1.office_id_fk, d2.office_id_fk) officeId,
+         COALESCE(dp.department_id_fk, dv.department_id_fk) departmentId,
+         vp.division_id_fk divisionId,
+         CASE WHEN pe.sex IN ('Male', 'Female') THEN pe.sex ELSE 'Unspecified' END sex
+    FROM officer_in_charge oic
+    LEFT JOIN office_positions op ON op._id = oic.office_positions_id_fk
+    LEFT JOIN department_positions dp ON dp._id = oic.department_positions_id_fk
+    LEFT JOIN departments d1 ON d1._id = dp.department_id_fk
+    LEFT JOIN division_positions vp ON vp._id = oic.division_positions_id_fk
+    LEFT JOIN divisions dv ON dv._id = vp.division_id_fk
+    LEFT JOIN departments d2 ON d2._id = dv.department_id_fk
+    LEFT JOIN ${portal}employees pe ON pe.user_id_fk = oic.employee_id_fk
+   WHERE COALESCE((SELECT n.status FROM nosi_nosa n
+                    WHERE n.employee_id_fk = oic.employee_id_fk AND n.effectivity_date <= CURDATE()
+                    ORDER BY n.effectivity_date DESC, n.created_at DESC LIMIT 1), '') <> 'inactive'`;
+
+export type OicRow = Pick<PersonnelRow, 'employeeId' | 'officeId' | 'departmentId' | 'divisionId' | 'sex'> & {
+  employeeName: string;
+  oicPosition: string | null;
+  oicOrgName: string | null;
+};
+
+/** OIC position order: General Manager, Assistant General Manager, Department Manager, Division Manager */
+export function oicPositionOf(position: string | null): [string, string, number] {
+  const label = position || 'OIC';
+  const order = ['general manager', 'assistant general manager', 'department manager', 'division manager'];
+  const lower = label.toLowerCase();
+  const index = order.findIndex((o) => lower.includes(o) && !(o === 'general manager' && lower.includes('assistant')));
+  return [label, label, index < 0 ? 9 : index];
+}
