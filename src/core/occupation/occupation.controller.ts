@@ -18,6 +18,12 @@ export class OccupationController {
     return await this.occupationService.getAllOccupations();
   }
 
+  /** occupations with their positions / duties / functional competencies counts, and positions in no occupation */
+  @Get('summary')
+  async getOccupationsSummary() {
+    return await this.occupationService.getOccupationsSummary();
+  }
+
   @Get('/:id')
   async findOccupationById(@Param('id') _id: string) {
     return await this.occupationService.occupationRepository.findOne({ where: { _id } });
