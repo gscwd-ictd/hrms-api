@@ -42,8 +42,10 @@ export class NosiNosaService extends BaseEntityCrudService<NosiNosa> {
               INTERVAL 1 DAY 
           ),'%Y-%m-%d') AS dateTo,
           positionTitle, 
-          adjustedAmount, 
-          CONCAT(adjustedSalaryGrade,'-',adjustedStepIncrement) salaryGrade,
+          -- Job Order (daily rate, no salary grade): monthly salary = daily rate x 22 days
+          IF(adjustedAmount IS NULL AND rate IS NOT NULL, ROUND(rate * 22, 2), adjustedAmount) adjustedAmount,
+          IF(adjustedSalaryGrade IS NULL, 'N/A', CONCAT(adjustedSalaryGrade,'-',adjustedStepIncrement)) salaryGrade,
+          rate dailyRate,
           get_nature_of_appointment(positionId) appointment, 
           status,
           if(get_nature_of_appointment(positionId) = 'permanent' OR get_nature_of_appointment(positionId) = 'casual', 'Yes', 'No' ) isGovernmentService
@@ -53,6 +55,33 @@ export class NosiNosaService extends BaseEntityCrudService<NosiNosa> {
       `,
       [employeeId],
     );
+  }
+
+  /**
+   * Current salary grade of an employee for the Add Service Record form: the latest NOSI/NOSA in effect with a
+   * salary grade (else the salary grade of their plantilla position): table year, salary grade, step increment.
+   */
+  async getCurrentSalaryGrade(employeeId: string) {
+    const [row] = await this.entityRepository.query(
+      `
+      SELECT sg.effectivity_year sgYear, sg.salary_grade salaryGrade, sg.step_increment stepIncrement, src.positionId, src.source
+        FROM (
+          SELECT n.adjusted_salary_grade_id_fk salaryGradeId, n.position_id_fk positionId, 'nosi_nosa' source, 0 sortKey, n.effectivity_date d, n.created_at c
+            FROM nosi_nosa n
+           WHERE n.employee_id_fk = ? AND n.adjusted_salary_grade_id_fk IS NOT NULL AND n.effectivity_date <= CURDATE()
+          UNION ALL
+          SELECT pp.salary_grade_id_fk, pp._id, 'plantilla', 1, NULL, NULL
+            FROM plantilla_positions pp
+           WHERE pp.employee_id_fk = ? AND pp.salary_grade_id_fk IS NOT NULL
+        ) src
+        INNER JOIN salary_grade sg ON sg._id = src.salaryGradeId
+       ORDER BY src.sortKey, src.d DESC, src.c DESC
+       LIMIT 1;`,
+      [employeeId, employeeId],
+    );
+    return row
+      ? { sgYear: Number(row.sgYear), salaryGrade: Number(row.salaryGrade), stepIncrement: Number(row.stepIncrement), positionId: row.positionId, source: row.source }
+      : null;
   }
 
   async addServiceRecord(serviceRecordDto: ServiceRecordDto) {
