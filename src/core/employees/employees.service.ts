@@ -1715,6 +1715,21 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
             [randomUUID(), effectivityDate, employeeId, position._id, position.salaryGradeId, position.salaryGradeId],
           );
           const overtimeAdjustments = await this.adjustOvertimeSalaryAfter(manager, employeeId, effectivityDate);
+
+          // selected for a new position: the employee's Officer-in-Charge designations end (removed, as "Unassign" does)
+          // and active temporary assignments become inactive
+          const endedOic = (await manager.query(
+            `SELECT get_role_by_org_position_id(COALESCE(office_positions_id_fk, department_positions_id_fk, division_positions_id_fk)) oicPosition,
+                    get_org_name_by_org_position_id(COALESCE(office_positions_id_fk, department_positions_id_fk, division_positions_id_fk)) oicOrgName
+               FROM officer_in_charge WHERE employee_id_fk = ?;`,
+            [employeeId],
+          )) as { oicPosition: string; oicOrgName: string }[];
+          await manager.query(`DELETE FROM officer_in_charge WHERE employee_id_fk = ?;`, [employeeId]);
+          const ta = await manager.query(
+            `UPDATE employee_temporary_assignment SET status = 'inactive' WHERE employee_id_fk = ? AND status = 'active' AND deleted_at IS NULL;`,
+            [employeeId],
+          );
+          const endedTemporaryAssignments = Number(ta?.affectedRows ?? 0);
           const [{ companyId }] = await manager.query(`SELECT company_id companyId FROM employees WHERE _id = ?;`, [employeeId]);
 
           return {
@@ -1725,6 +1740,8 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
             position: { _id: position._id, itemNumber: position.itemNumber, positionTitle: position.positionTitle },
             previousPosition: previous,
             overtimeAdjustments,
+            endedOic,
+            endedTemporaryAssignments,
             portalAccount: 'unchanged',
           };
         }
