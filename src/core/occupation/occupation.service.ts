@@ -41,7 +41,7 @@ export class OccupationService extends BaseEntityCrudService<Occupation> {
                                   INNER JOIN proficiency p ON p._id = l.proficiency_id_fk
                                   INNER JOIN competency_model cm ON cm._id = p.competency_id_fk
                                   INNER JOIN domain d ON d._id = cm.domain_id_fk
-                                  WHERE l.occupational_group_id_fk = og._id AND d.type IN ('Functional', 'Cross-Cutting Functional'))) positionsWithoutFunctional
+                                  WHERE l.occupational_group_id_fk = og._id AND d.type IN ('Functional', 'Cross-Cutting Functional', 'Leadership/Managerial'))) positionsWithoutFunctional
         FROM occupations o ORDER BY o.occupation_name;`);
     const positionsWithoutOccupation = await this.entityRepository.query(`
       SELECT pp._id positionId, pp.item_number itemNumber, pp.position_title positionTitle, get_position_assignment(pp._id) assignment
