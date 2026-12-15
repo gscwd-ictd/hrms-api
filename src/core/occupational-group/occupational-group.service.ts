@@ -57,14 +57,39 @@ export class OccupationalGroupService extends BaseEntityCrudService<Occupational
       .addSelect('pp.nature_of_appointment', 'natureOfAppointment')
       .addSelect('sg.salary_grade', 'salaryGrade')
       .addSelect('sg.amount', 'actualSalary')
-      // functional competencies set for the position (Position Competencies tab highlights the ones without)
+      // competencies set for the position besides Core: functional, cross-cutting, managerial (managerial positions);
+      // functionalCompetencies = their total (Position Competencies tab highlights positions with none)
       .addSelect(
         `(SELECT COUNT(*) FROM position_competency_proficiency_level l
             INNER JOIN proficiency p ON p._id = l.proficiency_id_fk
             INNER JOIN competency_model cm ON cm._id = p.competency_id_fk
             INNER JOIN domain d ON d._id = cm.domain_id_fk
-          WHERE l.occupational_group_id_fk = og._id AND d.type = 'Functional')`,
+          WHERE l.occupational_group_id_fk = og._id AND d.type IN ('Functional', 'Cross-Cutting Functional', 'Leadership/Managerial'))`,
         'functionalCompetencies',
+      )
+      .addSelect(
+        `(SELECT COUNT(*) FROM position_competency_proficiency_level l
+            INNER JOIN proficiency p ON p._id = l.proficiency_id_fk
+            INNER JOIN competency_model cm ON cm._id = p.competency_id_fk
+            INNER JOIN domain d ON d._id = cm.domain_id_fk
+          WHERE l.occupational_group_id_fk = og._id AND d.type IN ('Functional'))`,
+        'functionalCount',
+      )
+      .addSelect(
+        `(SELECT COUNT(*) FROM position_competency_proficiency_level l
+            INNER JOIN proficiency p ON p._id = l.proficiency_id_fk
+            INNER JOIN competency_model cm ON cm._id = p.competency_id_fk
+            INNER JOIN domain d ON d._id = cm.domain_id_fk
+          WHERE l.occupational_group_id_fk = og._id AND d.type IN ('Cross-Cutting Functional'))`,
+        'crossCuttingCount',
+      )
+      .addSelect(
+        `(SELECT COUNT(*) FROM position_competency_proficiency_level l
+            INNER JOIN proficiency p ON p._id = l.proficiency_id_fk
+            INNER JOIN competency_model cm ON cm._id = p.competency_id_fk
+            INNER JOIN domain d ON d._id = cm.domain_id_fk
+          WHERE l.occupational_group_id_fk = og._id AND d.type IN ('Leadership/Managerial'))`,
+        'managerialCount',
       )
       .innerJoin('occupations', 'o', 'o._id = og.occupation_id_fk')
       .innerJoin('plantilla_positions', 'pp', 'pp._id = og.position_id_fk')

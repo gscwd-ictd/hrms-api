@@ -37,4 +37,8 @@ export class NosiNosa extends DefaultTable {
 
   @Column({ name: 'inactive_reason', type: 'enum', enum: InactiveReason, nullable: true })
   inactiveReason: InactiveReason;
+
+  /** e.g. 'Salary Grade Tranche' (yearly salary grade table upload) */
+  @Column({ name: 'remarks', type: 'varchar', length: 255, nullable: true })
+  remarks: string;
 }

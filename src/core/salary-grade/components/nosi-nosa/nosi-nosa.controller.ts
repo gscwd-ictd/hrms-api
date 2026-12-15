@@ -17,6 +17,12 @@ export class NosiNosaController {
     return await this.nosiNosaService.addServiceRecord(serviceRecordDto);
   }
 
+  /** current salary grade table year, salary grade and step of an employee (Add Service Record defaults) */
+  @Get(':employee_id/current-salary-grade')
+  async getCurrentSalaryGrade(@Param('employee_id') employeeId: string) {
+    return await this.nosiNosaService.getCurrentSalaryGrade(employeeId);
+  }
+
   @Get(':employee_id')
   async getNosiNosaLedgerByEmployeeId(@Param('employee_id') employeeId: string) {
     return await this.nosiNosaService.getNosiNosaLedgerByEmployeeId(employeeId);
