@@ -254,7 +254,7 @@ export class StatsService {
         scope: { level, name: scopeName, ...scope },
         basis:
           'Employees with a plantilla position (permanent, casual, job order), excluding the Board of Directors and separated employees; ' +
-          'counted in the office / department / division of their position. Sex and birth date: Employee Portal profile; civil status: PDS.',
+          'counted in the office / department / division of their position. Sex and birth date: Employee Portal profile; civil status: PDS (Job Order: employee record); PWD / Solo Parent: employee record.',
         total,
         orgUnits,
         natureOfAppointment: breakdown(rows, (r) =>
@@ -277,7 +277,18 @@ export class StatsService {
               : ['oic', 'Officers-in-Charge of managerial positions', 1],
           );
         })(),
-        civilStatus: breakdown(rows, (r) => (r.civilStatus ? [r.civilStatus, r.civilStatus, 0] : ['none', 'Not in PDS', 9])),
+        civilStatus: breakdown(rows, (r) => (r.civilStatus ? [r.civilStatus, r.civilStatus, 0] : ['none', 'Not recorded', 9])),
+        // PWD and Solo Parent (an employee can be both)
+        specialGroups: (
+          [
+            ['pwd', 'Persons with Disability (PWD)', (r: PersonnelRow) => Number(r.isPwd) === 1],
+            ['soloParent', 'Solo Parents', (r: PersonnelRow) => Number(r.isSoloParent) === 1],
+          ] as [string, string, (r: PersonnelRow) => boolean][]
+        ).map(([key, label, test], sort) => {
+          const count = emptyCount();
+          rows.filter(test).forEach((r) => addToCount(count, r.sex));
+          return { key, label, sort, ...count };
+        }),
       };
     } catch (error) {
       Logger.error(error);

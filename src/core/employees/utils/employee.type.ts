@@ -37,6 +37,13 @@ export type BasicEmployeeInfo = {
   dailyRate: number;
   civilStatus: CivilStatus;
   birthday: Date;
+  isPwd?: boolean;
+  pwdIdNumber?: string | null;
+  pwdIdExpirationDate?: string | null;
+  isSoloParent?: boolean;
+  soloParentIdNumber?: string;
+  soloParentIdIssuanceDate?: string | null;
+  soloParentIdExpirationDate?: string | null;
 };
 
 export enum InactiveStatus {
