@@ -156,13 +156,14 @@ export function initialWellnessCredits(months: number): number {
 /**
  * Leave credits of a new Casual employee (HR 2026-11-11):
  * Beginning Balance 0 (Jan 1) for FL / SL / VL / SPL, then initial credits on the effectivity date:
- * FL 5, VL 0, SL 0, SPL 3, Wellness by months of service left in the year.
+ * FL 5 (0 when the effectivity date is in December), VL 0, SL 0, SPL 3, Wellness by months of service left in the year.
  */
 export function initialCasualLeaveCredits(effectivityDate: string) {
   const year = effectivityDate.slice(0, 4);
   return [
     ...BEGINNING_BALANCE_LEAVES.map((leaveBenefitsId) => ({ leaveBenefitsId, creditDate: `${year}-01-01`, creditValue: 0, remarks: 'Beginning Balance' })),
-    { leaveBenefitsId: LEAVE_BENEFIT.FORCED, creditDate: effectivityDate, creditValue: 5, remarks: null },
+    // Forced Leave can only be used until November (unused FL is forfeited in December): none for a December start
+    { leaveBenefitsId: LEAVE_BENEFIT.FORCED, creditDate: effectivityDate, creditValue: effectivityDate.slice(5, 7) === '12' ? 0 : 5, remarks: null },
     { leaveBenefitsId: LEAVE_BENEFIT.VACATION, creditDate: effectivityDate, creditValue: 0, remarks: null },
     { leaveBenefitsId: LEAVE_BENEFIT.SICK, creditDate: effectivityDate, creditValue: 0, remarks: null },
     { leaveBenefitsId: LEAVE_BENEFIT.SPECIAL_PRIVILEGE, creditDate: effectivityDate, creditValue: 3, remarks: null },
