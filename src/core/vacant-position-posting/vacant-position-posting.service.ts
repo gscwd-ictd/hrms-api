@@ -291,6 +291,14 @@ export class VacantPositionPostingService extends BaseEntityCrudService<VacantPo
       if (vpp.postingStatus === PostingStatus.CLOSED_FOR_APPLICATION && postingDTO.postingStatus === PostingStatus.CLOSED_FOR_APPLICATION)
         throw new HttpException('Posting is already closed.', HttpStatus.FORBIDDEN);
 
+      // closing ('Hiring process done') by hand is only for publications where the appointing authority picked nobody;
+      // with selected applicant/s the hiring ends when the appointment effectivity date is set
+      if (postingDTO.postingStatus === PostingStatus.HIRING_PROCESS_DONE) {
+        const [{ selected }] = await this.entityRepository.query(`SELECT get_number_of_applicants_selected_by_gm(?) selected;`, [_id]);
+        if (Number(selected) > 0)
+          throw new HttpException('Applicant/s were selected by the appointing authority: set the Appointment Effectivity to finish the hiring process.', HttpStatus.BAD_REQUEST);
+      }
+
       const positionId = vpp.positionId.split(',')[0];
 
       const { assignedPSBMembers, ...rest } = postingDTO;
@@ -378,6 +386,7 @@ export class VacantPositionPostingService extends BaseEntityCrudService<VacantPo
         ...postingDTO,
       };
     } catch (error) {
+      if (error.status === 400) throw error;
       if (error.status !== 403) throw new HttpException(error, 500);
 
       throw new HttpException(error, 403);
@@ -441,14 +450,15 @@ export class VacantPositionPostingService extends BaseEntityCrudService<VacantPo
     const [{ selected }] = await this.entityRepository.query(`SELECT get_number_of_applicants_selected_by_gm(?) selected;`, [vppId]);
     if (Number(selected) === 0)
       throw new HttpException(
-        'No applicant was selected by the appointing authority. The publication ends at Hiring process done; no effectivity date is needed.',
+        'No applicant was selected by the appointing authority. Close the publication instead; no effectivity date is needed.',
         HttpStatus.BAD_REQUEST,
       );
     try {
       const { effectivityDate } = vppEffectivityDateDTO;
       //get vppIds;
       const result = await this.updateEntity({ _id: vppId, effectivityDate });
-      const vppUpdate = await this.entityRepository.query(`UPDATE vacant_position_posting SET posting_status='Date of effectivity set' WHERE _id=?`, [vppId]);
+      // last status of the publication (the old 'Date of effectivity set' step is now 'Hiring process done')
+      const vppUpdate = await this.entityRepository.query(`UPDATE vacant_position_posting SET posting_status='Hiring process done' WHERE _id=?`, [vppId]);
       return { result, vppUpdate };
     } catch (error) {}
   }
