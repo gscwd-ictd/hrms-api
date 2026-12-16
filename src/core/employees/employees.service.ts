@@ -1400,9 +1400,15 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
     if (Number(n) > 0) return [];
     const rows = initialCasualLeaveCredits(effectivityDate);
     for (const row of rows) {
+      // the leave ledger reads credits through leave_card_ledger_credit (same pair EMS creates for every earning)
+      const earningId = randomUUID();
       await manager.query(
-        `INSERT INTO ${ems}leave_credit_earnings (leave_credit_earnings_id, employee_id_fk, credit_date, credit_value, leave_benefits_id_fk, remarks) VALUES (?, ?, ?, ?, ?, ?);`,
-        [randomUUID(), employeeId, row.creditDate, row.creditValue, row.leaveBenefitsId, row.remarks],
+        `INSERT INTO ${ems}leave_credit_earnings (leave_credit_earnings_id, created_at, employee_id_fk, credit_date, credit_value, leave_benefits_id_fk, remarks) VALUES (?, ?, ?, ?, ?, ?, ?);`,
+        [earningId, row.creditDate, employeeId, row.creditDate, row.creditValue, row.leaveBenefitsId, row.remarks],
+      );
+      await manager.query(
+        `INSERT INTO ${ems}leave_card_ledger_credit (leave_card_ledger_credit_id, created_at, leave_credit_earning_id_fk) VALUES (?, ?, ?);`,
+        [randomUUID(), row.creditDate, earningId],
       );
     }
     return rows;
