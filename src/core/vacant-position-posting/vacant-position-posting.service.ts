@@ -437,6 +437,13 @@ export class VacantPositionPostingService extends BaseEntityCrudService<VacantPo
   }
 
   async setVppEffectivityDate(vppId: string, vppEffectivityDateDTO: VppEffectivityDateDTO) {
+    // no applicant selected by the appointing authority: nobody to appoint, the publication ends at 'Hiring process done'
+    const [{ selected }] = await this.entityRepository.query(`SELECT get_number_of_applicants_selected_by_gm(?) selected;`, [vppId]);
+    if (Number(selected) === 0)
+      throw new HttpException(
+        'No applicant was selected by the appointing authority. The publication ends at Hiring process done; no effectivity date is needed.',
+        HttpStatus.BAD_REQUEST,
+      );
     try {
       const { effectivityDate } = vppEffectivityDateDTO;
       //get vppIds;
