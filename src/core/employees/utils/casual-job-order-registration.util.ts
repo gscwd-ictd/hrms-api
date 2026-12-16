@@ -156,7 +156,8 @@ export function initialWellnessCredits(months: number): number {
 /**
  * Leave credits of a new Casual employee (HR 2026-11-11):
  * Beginning Balance 0 (Jan 1) for FL / SL / VL / SPL, then initial credits on the effectivity date:
- * FL 5 (0 when the effectivity date is in December), VL 0, SL 0, SPL 3, Wellness by months of service left in the year.
+ * FL 5, VL 0, SL 0, SPL 3, Wellness by months of service left in the year.
+ * December effectivity: FL 0 and Wellness 0 (both usable only until November).
  */
 export function initialCasualLeaveCredits(effectivityDate: string) {
   const year = effectivityDate.slice(0, 4);
@@ -170,7 +171,8 @@ export function initialCasualLeaveCredits(effectivityDate: string) {
     {
       leaveBenefitsId: LEAVE_BENEFIT.WELLNESS,
       creditDate: effectivityDate,
-      creditValue: initialWellnessCredits(remainingMonthsInYear(effectivityDate)),
+      // Wellness Leave is also usable only until November: none for a December start
+      creditValue: effectivityDate.slice(5, 7) === '12' ? 0 : initialWellnessCredits(remainingMonthsInYear(effectivityDate)),
       remarks: null,
     },
   ];

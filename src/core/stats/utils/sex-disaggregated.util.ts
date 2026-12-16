@@ -4,7 +4,7 @@
  * Personnel counted: employees holding a plantilla position, except the Board of Directors and separated employees
  * (latest NOSI/NOSA in effect is 'inactive'). Each employee is counted once, in the office / department / division
  * of their plantilla position (temporary assignments are not used). Sex, birth date: Employee Portal profile;
- * civil status: Employee Portal PDS.
+ * civil status: Employee Portal PDS (Job Order: employee record). PWD / Solo Parent: employee record.
  */
 export type OrgScope = { officeId?: string; departmentId?: string; divisionId?: string };
 
@@ -17,8 +17,11 @@ export const ACTIVE_PERSONNEL_SQL = (portal: string) => `
          vp.division_id_fk divisionId,
          CASE WHEN pe.sex IN ('Male', 'Female') THEN pe.sex ELSE 'Unspecified' END sex,
          pe.birth_date birthDate,
-         (SELECT pi.civil_status FROM ${portal}pds_basic_personal_info pi WHERE pi.user_id_fk = pp.employee_id_fk LIMIT 1) civilStatus
+         COALESCE((SELECT pi.civil_status FROM ${portal}pds_basic_personal_info pi WHERE pi.user_id_fk = pp.employee_id_fk LIMIT 1), he.civil_status) civilStatus,
+         he.is_pwd isPwd,
+         he.is_solo_parent isSoloParent
     FROM plantilla_positions pp
+    INNER JOIN employees he ON he._id = pp.employee_id_fk
     LEFT JOIN salary_grade sg ON sg._id = pp.salary_grade_id_fk
     LEFT JOIN office_positions op ON op.position_id_fk = pp._id
     LEFT JOIN department_positions dp ON dp.position_id_fk = pp._id
@@ -43,6 +46,8 @@ export type PersonnelRow = {
   sex: 'Male' | 'Female' | 'Unspecified';
   birthDate: Date | string | null;
   civilStatus: string | null;
+  isPwd?: number | boolean | null;
+  isSoloParent?: number | boolean | null;
 };
 
 export type SexCount = { male: number; female: number; unspecified: number; total: number };

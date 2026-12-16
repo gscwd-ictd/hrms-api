@@ -1,3 +1,4 @@
+import { employeeSpecialGroupValues } from './utils/employee-special-groups.util';
 import { HttpException, HttpStatus, Inject, Injectable, InternalServerErrorException, Logger, NotFoundException } from '@nestjs/common';
 import { ClientProxy, RpcException } from '@nestjs/microservices';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -2675,6 +2676,8 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
     try {
       const { dailyRate, email, employeeId, firstName, lastName, middleName, nameExtension, phoneNumber, sex, birthday, titlePrefix, titleSuffix, civilStatus } =
         updateBasicEmployeeInfoDto;
+      const special = employeeSpecialGroupValues(updateBasicEmployeeInfoDto);
+      const civil = civilStatus && civilStatus.toString() !== '' ? civilStatus : null;
       await this.entityRepository.manager.transaction(async (transactionalEntityManager) => {
         //Update Employee details in RSP
         await transactionalEntityManager
@@ -2687,6 +2690,8 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
             nameExtension,
             titlePrefix,
             titleSuffix,
+            ...special,
+            ...(civil ? { civilStatus: civil } : {}),
           })
           .where('_id=:employeeId', { employeeId })
           .execute();
@@ -2722,6 +2727,7 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
       });
       return updateBasicEmployeeInfoDto;
     } catch (error) {
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(error.message);
     }
   }
@@ -2749,8 +2755,15 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
             p_emp.mobile_number phoneNumber,
             p_emp.email_address email,
             DATE_FORMAT(p_emp.birth_date,'%Y-%m-%d') birthday,
-            pbpi.civil_status civilStatus,
-            pp.daily_rate dailyRate
+            COALESCE(pbpi.civil_status, h_emp.civil_status) civilStatus,
+            pp.daily_rate dailyRate,
+            h_emp.is_pwd isPwd,
+            h_emp.pwd_id_number pwdIdNumber,
+            DATE_FORMAT(h_emp.pwd_id_expiration_date,'%Y-%m-%d') pwdIdExpirationDate,
+            h_emp.is_solo_parent isSoloParent,
+            h_emp.solo_parent_id_number soloParentIdNumber,
+            DATE_FORMAT(h_emp.solo_parent_id_issuance_date,'%Y-%m-%d') soloParentIdIssuanceDate,
+            DATE_FORMAT(h_emp.solo_parent_id_expiration_date,'%Y-%m-%d') soloParentIdExpirationDate
         FROM employees h_emp 
           INNER JOIN ${process.env.PORTAL_DB_NAME}employees p_emp ON h_emp._id = p_emp.user_id_fk
           INNER JOIN plantilla_positions pp ON pp.employee_id_fk = h_emp._id
@@ -2758,7 +2771,7 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
         WHERE h_emp._id = ?;`,
         [employeeId],
       );
-      return employee.length > 0 ? employee[0] : null;
+      return employee.length > 0 ? { ...employee[0], isPwd: Number(employee[0].isPwd) === 1, isSoloParent: Number(employee[0].isSoloParent) === 1 } : null;
     } catch (error) {
       throw new NotFoundException(error.message);
     }

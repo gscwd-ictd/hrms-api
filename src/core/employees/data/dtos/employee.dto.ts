@@ -37,4 +37,18 @@ export class UpdateBasicEmployeeInfoDto extends PickType(EmployeeDTO, ['firstNam
   natureOfAppointment: string;
 
   civilStatus: CivilStatus;
+
+  isPwd?: boolean;
+
+  pwdIdNumber?: string | null;
+
+  pwdIdExpirationDate?: string | null;
+
+  isSoloParent?: boolean;
+
+  soloParentIdNumber?: string | null;
+
+  soloParentIdIssuanceDate?: string | null;
+
+  soloParentIdExpirationDate?: string | null;
 }

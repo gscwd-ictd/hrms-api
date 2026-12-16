@@ -70,8 +70,9 @@ describe('initial Casual leave credits', () => {
     expect(rows.filter((r) => r.remarks === 'Beginning Balance' && r.creditDate === '2026-01-01' && r.creditValue === 0)).toHaveLength(4);
     expect(rows.filter((r) => r.creditDate === '2026-11-16').map((r) => r.creditValue)).toEqual([5, 0, 0, 3, 1]);
   });
-  it('December start: no Forced Leave (usable only until November)', () => {
-    expect(initialCasualLeaveCredits('2026-12-16').filter((r) => r.creditDate === '2026-12-16').map((r) => r.creditValue)).toEqual([0, 0, 0, 3, 1]);
+  it('December start: no Forced Leave and no Wellness (usable only until November)', () => {
+    expect(initialCasualLeaveCredits('2026-12-16').filter((r) => r.creditDate === '2026-12-16').map((r) => r.creditValue)).toEqual([0, 0, 0, 3, 0]);
+    expect(initialCasualLeaveCredits('2026-11-30').filter((r) => r.creditDate === '2026-11-30').map((r) => r.creditValue)).toEqual([5, 0, 0, 3, 1]);
     expect(initialCasualLeaveCredits('2026-11-30').filter((r) => r.creditDate === '2026-11-30')[0].creditValue).toBe(5);
   });
 });
