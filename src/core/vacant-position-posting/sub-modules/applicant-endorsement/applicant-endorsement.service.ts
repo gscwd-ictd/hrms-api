@@ -22,6 +22,28 @@ export class ApplicantEndorsementService extends BaseEntityCrudService<Applicant
     super(applicantEndorsementRepository);
   }
 
+  /**
+   * Publications in Results of Hiring with at least one applicant selected by the appointing authority whose
+   * DBM-CSC details (position_description_form_basic) are not added yet. Postings before 2024 are left out
+   * (hired before DBM-CSC details were encoded).
+   */
+  async countPublicationsWithoutDbmCsc(): Promise<{ count: number }> {
+    try {
+      const [row] = await this.entityRepository.query(
+        `SELECT COUNT(DISTINCT pa.vacant_position_posting_id_fk) count
+           FROM applicant_endorsement ae
+          INNER JOIN posting_applicants pa ON pa._id = ae.posting_applicant_id_fk
+          INNER JOIN vacant_position_posting vpp ON vpp._id = pa.vacant_position_posting_id_fk
+          WHERE ae.status = 'Selected by appointing authority'
+            AND vpp.posting_date >= '2024-01-01'
+            AND NOT EXISTS (SELECT 1 FROM position_description_form_basic pdf WHERE pdf.posting_applicants_id_fk = pa._id);`,
+      );
+      return { count: Number(row?.count ?? 0) };
+    } catch (error) {
+      throw new HttpException(error, 500);
+    }
+  }
+
   async getEndorsedApplicants(vppId: string) {
     try {
       const endorsedApplicants = await this.entityRepository.query(

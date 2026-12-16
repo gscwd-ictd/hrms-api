@@ -8,6 +8,12 @@ import { PostingStatus } from '../../utils/enums/posting-status.enum';
 export class ApplicantEndorsementController {
   constructor(private readonly applicantEndorsementService: ApplicantEndorsementService) {}
 
+  /** RSP sidebar badge (Results of Hiring): publications with a hired applicant that has no DBM-CSC details yet */
+  @Get('/hiring-process-results-pending/dbm-csc')
+  async countPublicationsWithoutDbmCsc() {
+    return await this.applicantEndorsementService.countPublicationsWithoutDbmCsc();
+  }
+
   @Get('/hiring-process-results/')
   async getHiringProcessResults(@Query('effectivity_date') effectivityDate?: Date) {
     return await this.applicantEndorsementService.getHiringProcessResults(effectivityDate);
