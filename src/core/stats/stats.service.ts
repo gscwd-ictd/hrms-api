@@ -13,6 +13,8 @@ import {
   breakdown,
   capitalize,
   emptyCount,
+  indigenousKey,
+  indigenousLabels,
   NATURE_ORDER,
   OIC_MANAGERIAL_SQL,
   OicRow,
@@ -254,7 +256,7 @@ export class StatsService {
         scope: { level, name: scopeName, ...scope },
         basis:
           'Employees with a plantilla position (permanent, casual, job order), excluding the Board of Directors and separated employees; ' +
-          'counted in the office / department / division of their position. Sex and birth date: Employee Portal profile; civil status: PDS (Job Order: employee record); PWD / Solo Parent: employee record.',
+          'counted in the office / department / division of their position. Sex and birth date: Employee Portal profile; civil status: PDS (Job Order: employee record); PWD, Solo Parent and indigenous group: PDS question 40.',
         total,
         orgUnits,
         natureOfAppointment: breakdown(rows, (r) =>
@@ -289,6 +291,26 @@ export class StatsService {
           rows.filter(test).forEach((r) => addToCount(count, r.sex));
           return { key, label, sort, ...count };
         }),
+        // Indigenous Peoples by group (PDS question 40a)
+        indigenousGroups: (() => {
+          const labels = indigenousLabels(rows);
+          return breakdown(rows, (r) => (r.indigenousGroup ? [indigenousKey(r.indigenousGroup), labels.get(indigenousKey(r.indigenousGroup)), 0] : null));
+        })(),
+        // the whole selection by office, department or division (Charts' "Group by")
+        byUnit: {
+          office: breakdown(rows, (r) => {
+            const o = r.officeId ? orgs.officeById.get(r.officeId) : null;
+            return o ? [o._id, o.name, 0] : ['none', 'No office', 9];
+          }),
+          department: breakdown(rows, (r) => {
+            const d = r.departmentId ? orgs.departmentById.get(r.departmentId) : null;
+            return d ? [d._id, d.name, 0] : ['none', 'Directly under an office', 9];
+          }),
+          division: breakdown(rows, (r) => {
+            const v = r.divisionId ? orgs.divisionById.get(r.divisionId) : null;
+            return v ? [v._id, v.name, 0] : ['none', 'Not in a division', 9];
+          }),
+        },
       };
     } catch (error) {
       Logger.error(error);

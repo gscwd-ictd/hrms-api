@@ -4,7 +4,7 @@
  * Personnel counted: employees holding a plantilla position, except the Board of Directors and separated employees
  * (latest NOSI/NOSA in effect is 'inactive'). Each employee is counted once, in the office / department / division
  * of their plantilla position (temporary assignments are not used). Sex, birth date: Employee Portal profile;
- * civil status: Employee Portal PDS (Job Order: employee record). PWD / Solo Parent: employee record.
+ * civil status: Employee Portal PDS (Job Order: employee record). PWD, Solo Parent, indigenous group: PDS question 40.
  */
 export type OrgScope = { officeId?: string; departmentId?: string; divisionId?: string };
 
@@ -18,10 +18,12 @@ export const ACTIVE_PERSONNEL_SQL = (portal: string) => `
          CASE WHEN pe.sex IN ('Male', 'Female') THEN pe.sex ELSE 'Unspecified' END sex,
          pe.birth_date birthDate,
          COALESCE((SELECT pi.civil_status FROM ${portal}pds_basic_personal_info pi WHERE pi.user_id_fk = pp.employee_id_fk LIMIT 1), he.civil_status) civilStatus,
-         he.is_pwd isPwd,
-         he.is_solo_parent isSoloParent
+         pips.is_pwd isPwd,
+         pips.is_soloparent isSoloParent,
+         IF(pips.is_indigenous_member = 1, NULLIF(TRIM(pips.indigenous_member_details), ''), NULL) indigenousGroup
     FROM plantilla_positions pp
     INNER JOIN employees he ON he._id = pp.employee_id_fk
+    LEFT JOIN ${portal}pds_indigenous_pwd_soloparent pips ON pips.user_id_fk = pp.employee_id_fk
     LEFT JOIN salary_grade sg ON sg._id = pp.salary_grade_id_fk
     LEFT JOIN office_positions op ON op.position_id_fk = pp._id
     LEFT JOIN department_positions dp ON dp.position_id_fk = pp._id
@@ -48,7 +50,31 @@ export type PersonnelRow = {
   civilStatus: string | null;
   isPwd?: number | boolean | null;
   isSoloParent?: number | boolean | null;
+  indigenousGroup?: string | null;
 };
+
+/**
+ * Indigenous group as typed in the PDS, grouped so spelling variants count once:
+ * case, spaces, apostrophes and dashes ignored (B'laan = Blaan = BLAAN). Label: the most used spelling, in title case.
+ */
+export const indigenousKey = (group: string) => group.toLowerCase().replace(/[^a-z0-9]/g, '');
+export function indigenousLabels(rows: PersonnelRow[]): Map<string, string> {
+  const spellings = new Map<string, Map<string, number>>();
+  rows.forEach((r) => {
+    if (!r.indigenousGroup) return;
+    const key = indigenousKey(r.indigenousGroup);
+    const m = spellings.get(key) ?? new Map<string, number>();
+    m.set(r.indigenousGroup, (m.get(r.indigenousGroup) ?? 0) + 1);
+    spellings.set(key, m);
+  });
+  const title = (v: string) => v.toLowerCase().replace(/(^|[\s'-])([a-z])/g, (x, p, c) => p + c.toUpperCase());
+  return new Map(
+    [...spellings.entries()].map(([key, m]) => {
+      const best = [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
+      return [key, title(best)];
+    }),
+  );
+}
 
 export type SexCount = { male: number; female: number; unspecified: number; total: number };
 export type SexBreakdownRow = SexCount & { key: string; label: string; sort?: number };

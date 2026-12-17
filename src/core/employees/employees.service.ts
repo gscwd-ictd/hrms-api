@@ -2690,7 +2690,7 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
             nameExtension,
             titlePrefix,
             titleSuffix,
-            ...special,
+            ...special.dates,
             ...(civil ? { civilStatus: civil } : {}),
           })
           .where('_id=:employeeId', { employeeId })
@@ -2715,6 +2715,21 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
         `,
           [firstName, middleName, lastName, nameExtension, sex, birthday, phoneNumber, email, employeeId],
         );
+
+        // Indigenous group, PWD, Solo Parent: PDS question 40 a, b and c (row created with the other answers 'No' when the employee has none yet)
+        const pdsSpecial = await transactionalEntityManager.query(
+          `UPDATE ${process.env.PORTAL_DB_NAME}pds_indigenous_pwd_soloparent
+              SET is_indigenous_member = ?, indigenous_member_details = ?, is_pwd = ?, pwd_id_number = ?, is_soloparent = ?, soloparent_id_number = ?
+            WHERE user_id_fk = ?;`,
+          [special.pds.isIndigenous ? 1 : 0, special.pds.indigenousGroup, special.pds.isPwd ? 1 : 0, special.pds.pwdIdNumber, special.pds.isSoloParent ? 1 : 0, special.pds.soloParentIdNumber, employeeId],
+        );
+        if (Number(pdsSpecial?.affectedRows ?? 0) === 0 && (special.pds.isIndigenous || special.pds.isPwd || special.pds.isSoloParent))
+          await transactionalEntityManager.query(
+            `INSERT INTO ${process.env.PORTAL_DB_NAME}pds_indigenous_pwd_soloparent
+               (indigenous_pwd_soloparent_id, is_indigenous_member, indigenous_member_details, is_pwd, pwd_id_number, is_soloparent, soloparent_id_number, user_id_fk)
+             VALUES (UUID(), ?, ?, ?, ?, ?, ?, ?);`,
+            [special.pds.isIndigenous ? 1 : 0, special.pds.indigenousGroup, special.pds.isPwd ? 1 : 0, special.pds.pwdIdNumber, special.pds.isSoloParent ? 1 : 0, special.pds.soloParentIdNumber, employeeId],
+          );
 
         //Update Employee Username(email) in Portal
         await transactionalEntityManager.query(`UPDATE ${process.env.PORTAL_DB_NAME}users SET email=? WHERE user_id=?`, [email, employeeId]);
@@ -2757,21 +2772,24 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
             DATE_FORMAT(p_emp.birth_date,'%Y-%m-%d') birthday,
             COALESCE(pbpi.civil_status, h_emp.civil_status) civilStatus,
             pp.daily_rate dailyRate,
-            h_emp.is_pwd isPwd,
-            h_emp.pwd_id_number pwdIdNumber,
+            COALESCE(pips.is_pwd, 0) isPwd,
+            NULLIF(pips.pwd_id_number, '') pwdIdNumber,
             DATE_FORMAT(h_emp.pwd_id_expiration_date,'%Y-%m-%d') pwdIdExpirationDate,
-            h_emp.is_solo_parent isSoloParent,
-            h_emp.solo_parent_id_number soloParentIdNumber,
+            COALESCE(pips.is_soloparent, 0) isSoloParent,
+            COALESCE(pips.soloparent_id_number, '') soloParentIdNumber,
+            COALESCE(pips.is_indigenous_member, 0) isIndigenous,
+            NULLIF(pips.indigenous_member_details, '') indigenousGroup,
             DATE_FORMAT(h_emp.solo_parent_id_issuance_date,'%Y-%m-%d') soloParentIdIssuanceDate,
             DATE_FORMAT(h_emp.solo_parent_id_expiration_date,'%Y-%m-%d') soloParentIdExpirationDate
         FROM employees h_emp 
           INNER JOIN ${process.env.PORTAL_DB_NAME}employees p_emp ON h_emp._id = p_emp.user_id_fk
           INNER JOIN plantilla_positions pp ON pp.employee_id_fk = h_emp._id
           LEFT JOIN ${process.env.PORTAL_DB_NAME}pds_basic_personal_info pbpi ON pbpi.user_id_fk = h_emp._id 
+          LEFT JOIN ${process.env.PORTAL_DB_NAME}pds_indigenous_pwd_soloparent pips ON pips.user_id_fk = h_emp._id 
         WHERE h_emp._id = ?;`,
         [employeeId],
       );
-      return employee.length > 0 ? { ...employee[0], isPwd: Number(employee[0].isPwd) === 1, isSoloParent: Number(employee[0].isSoloParent) === 1 } : null;
+      return employee.length > 0 ? { ...employee[0], isPwd: Number(employee[0].isPwd) === 1, isSoloParent: Number(employee[0].isSoloParent) === 1, isIndigenous: Number(employee[0].isIndigenous) === 1 } : null;
     } catch (error) {
       throw new NotFoundException(error.message);
     }

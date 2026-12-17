@@ -40,20 +40,9 @@ export class Employees extends DefaultTable {
   @Column({ name: 'civil_status', type: 'enum', enum: CivilStatus, nullable: true })
   civilStatus: CivilStatus;
 
-  @Column({ name: 'is_pwd', type: 'boolean', default: false })
-  isPwd: boolean;
-
-  @Column({ name: 'pwd_id_number', type: 'varchar', length: 100, nullable: true })
-  pwdIdNumber: string;
-
+  // PWD / Solo Parent flags and ID numbers are in the PDS (question 40); only the dates the PDS lacks are kept here
   @Column({ name: 'pwd_id_expiration_date', type: 'date', nullable: true })
   pwdIdExpirationDate: string;
-
-  @Column({ name: 'is_solo_parent', type: 'boolean', default: false })
-  isSoloParent: boolean;
-
-  @Column({ name: 'solo_parent_id_number', type: 'varchar', length: 100, default: '' })
-  soloParentIdNumber: string;
 
   @Column({ name: 'solo_parent_id_issuance_date', type: 'date', nullable: true })
   soloParentIdIssuanceDate: string;
