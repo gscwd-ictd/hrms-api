@@ -391,7 +391,14 @@ export class ApplicantEndorsementService extends BaseEntityCrudService<Applicant
           IF(hprv.salaryGradeLevel >= 12, 2, 1) \`level\`, 
           GROUP_CONCAT(DISTINCT hprv.plantillaNumber ORDER BY hprv.plantillaNumber ASC SEPARATOR ', \n') plantillaNumber, 
           hprv.selected selected, 
-          DATE_FORMAT(vpp.effectivity_date,'%Y-%m-%d') effectivityDate  
+          DATE_FORMAT(vpp.effectivity_date,'%Y-%m-%d') effectivityDate,
+          -- hired applicants without DBM-CSC details (same rule as the sidebar badge: posted in the last 6 months)
+          IF(vpp.posting_date >= DATE_SUB(CURDATE(), INTERVAL 6 MONTH),
+            (SELECT COUNT(*) FROM applicant_endorsement ae
+               INNER JOIN posting_applicants pa ON pa._id = ae.posting_applicant_id_fk
+              WHERE pa.vacant_position_posting_id_fk = hprv.vppId AND ae.status = 'Selected by appointing authority'
+                AND NOT EXISTS (SELECT 1 FROM position_description_form_basic pdf WHERE pdf.posting_applicants_id_fk = pa._id)),
+            0) withoutDbmCsc
         FROM hiring_process_results_view hprv  
             INNER JOIN vacant_position_posting vpp ON vpp._id = hprv.vppId 
             INNER JOIN vacant_position_posting_view_v2 vppv ON vppv.vppId = hprv.vppId 
@@ -406,7 +413,9 @@ export class ApplicantEndorsementService extends BaseEntityCrudService<Applicant
             hprv.postingDate, 
             hprv.psbDate, 
             hprv.selected,
-            vppv.positionId
+            vppv.positionId,
+            vpp.posting_date,
+            vpp.effectivity_date
         ORDER BY GROUP_CONCAT(hprv.plantillaNumber ORDER BY hprv.plantillaNumber ASC SEPARATOR ',\n') ASC;
       `,
         [year, year],
