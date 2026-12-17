@@ -44,6 +44,10 @@ export class UpdateBasicEmployeeInfoDto extends PickType(EmployeeDTO, ['firstNam
 
   pwdIdExpirationDate?: string | null;
 
+  isIndigenous?: boolean;
+
+  indigenousGroup?: string | null;
+
   isSoloParent?: boolean;
 
   soloParentIdNumber?: string | null;

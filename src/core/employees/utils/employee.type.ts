@@ -44,6 +44,8 @@ export type BasicEmployeeInfo = {
   soloParentIdNumber?: string;
   soloParentIdIssuanceDate?: string | null;
   soloParentIdExpirationDate?: string | null;
+  isIndigenous?: boolean;
+  indigenousGroup?: string | null;
 };
 
 export enum InactiveStatus {
