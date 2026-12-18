@@ -1,9 +1,9 @@
-import { Controller, Delete, Get, Param, Post, Res, StreamableFile, UnauthorizedException, UploadedFile, UseInterceptors } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { BadRequestException, Body, Controller, Get, Param, Post, Res, StreamableFile, UnauthorizedException, UploadedFiles, UseInterceptors } from '@nestjs/common';
+import { AnyFilesInterceptor } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
 import { ExternalApplicantsLogin } from '../external-applicants/decorators/external-applicants.decorator';
 import { ApplicantDocumentsService } from './applicant-documents.service';
-import { MAX_DOCUMENT_BYTES } from './applicant-documents.util';
+import { APPLICANT_DOCUMENT_TYPES, MAX_DOCUMENT_BYTES } from './applicant-documents.util';
 
 type Login = { externalApplicantId: string; vppId: string } | null;
 
@@ -32,18 +32,22 @@ export class ApplicantDocumentsController {
     return await this.applicantDocumentsService.getChecklist(vppId, externalApplicantId);
   }
 
-  /** one file (form field "file") per document type; uploading again replaces it */
-  @Post(':document_type')
-  @UseInterceptors(FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: MAX_DOCUMENT_BYTES + 1, files: 1 } }))
-  async upload(@ExternalApplicantsLogin() login: Login, @Param('document_type') documentType: string, @UploadedFile() file: any) {
+  /**
+   * Save the documents prepared in the browser in one request: one file per document (form field name = document
+   * type), "remove" = JSON array of document types to delete.
+   */
+  @Post()
+  @UseInterceptors(AnyFilesInterceptor({ storage: memoryStorage(), limits: { fileSize: MAX_DOCUMENT_BYTES + 1, files: APPLICANT_DOCUMENT_TYPES.length } }))
+  async saveAll(@ExternalApplicantsLogin() login: Login, @UploadedFiles() files: any[], @Body('remove') remove?: string) {
     const { vppId, externalApplicantId } = this.login(login);
-    return await this.applicantDocumentsService.upload(vppId, externalApplicantId, documentType, file);
-  }
-
-  @Delete(':document_type')
-  async remove(@ExternalApplicantsLogin() login: Login, @Param('document_type') documentType: string) {
-    const { vppId, externalApplicantId } = this.login(login);
-    return await this.applicantDocumentsService.remove(vppId, externalApplicantId, documentType);
+    let removeTypes: string[] = [];
+    try {
+      removeTypes = remove ? JSON.parse(remove) : [];
+    } catch {
+      throw new BadRequestException('Invalid list of documents to remove.');
+    }
+    if (!Array.isArray(removeTypes)) throw new BadRequestException('Invalid list of documents to remove.');
+    return await this.applicantDocumentsService.saveAll(vppId, externalApplicantId, files, removeTypes);
   }
 
   @Get('file/:document_id')
