@@ -17,7 +17,7 @@ type DocumentRow = {
 };
 
 /**
- * Job Portal documents (application letter, diploma / TOR, eligibility, certificates) of an external applicant for
+ * Job Portal documents (application letter, passport photo, diploma / TOR, eligibility, certificates) of an external applicant for
  * one publication. Files are kept on the server disk (APPLICANT_DOCUMENTS_DIR); one file per document type.
  */
 @Injectable()
@@ -72,6 +72,7 @@ export class ApplicantDocumentsService {
         const file = uploaded.find((u) => u.documentType === d.type);
         return {
           ...d,
+          mimeTypes: [...d.mimeTypes],
           file: file ? { id: file.id, originalName: file.originalName, mimeType: file.mimeType, fileSize: Number(file.fileSize), uploadedAt: file.uploadedAt } : null,
         };
       }),
@@ -81,7 +82,7 @@ export class ApplicantDocumentsService {
   /** upload (or replace) the one file of a document type; not allowed once the application is submitted */
   async upload(vppId: string, externalApplicantId: string, documentType: string, file: UploadedDocumentFile) {
     if (!isApplicantDocumentType(documentType)) throw new BadRequestException('Unknown document.');
-    const problem = validateDocumentFile(file);
+    const problem = validateDocumentFile(file, documentType);
     if (problem) throw new BadRequestException(problem);
     if (await this.hasSubmitted(vppId, externalApplicantId)) throw new ForbiddenException('The application is already submitted. Documents can no longer be changed.');
 
