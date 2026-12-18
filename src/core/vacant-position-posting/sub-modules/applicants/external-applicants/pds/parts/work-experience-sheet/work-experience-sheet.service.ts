@@ -1,3 +1,4 @@
+import { ApplicantDocumentsService } from '../../../../applicant-documents/applicant-documents.service';
 import { ApplicantStatus } from './../../../../utils/enums/applicant-status.enum';
 import { PDSWorkExperienceService } from './../work-experience/pds-workexperience.service';
 import { PDSWorkExperience } from './../work-experience/data/entities/pds-workexperience.entity';
@@ -83,6 +84,8 @@ export class WorkExperienceSheetService {
         )
       )[0];
       if (applicantCount === '0') {
+        // the required documents (application letter, diploma / TOR, eligibility) must be uploaded before submitting
+        await new ApplicantDocumentsService().assertRequiredUploaded(vppId, externalApplicantId);
         await this.postingApplicantService.saveEntity({ vacantPositionPostingId: vppId, externalApplicantId, examScore: 0, applicantStatus: ApplicantStatus.FOR_REVIEW });
       }
 
