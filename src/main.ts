@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import * as dotenv from 'dotenv';
 import { join } from 'path';
 dotenv.config({ path: join(__dirname, '../.env') });
@@ -113,17 +114,19 @@ async function bootstrap() {
     }),
   );
 
-  const ms = app.connectMicroservice<MicroserviceOptions>({
-    transport: Transport.REDIS,
-    options: {
-      url: `redis://${process.env.MS_HOST_REMOTE}:${process.env.MS_EMPLOYEE_PORT}`,
-      password: process.env.MS_PASSWORD,
-      retryAttempts: 10,
-      retryDelay: 3000,
-    },
-  });
-
-  app.startAllMicroservices();
+  // ENABLE_MICROSERVICES=false (e.g. the backup server .61): no Redis message handlers, so messages are not handled twice
+  if (process.env.ENABLE_MICROSERVICES !== 'false') {
+    app.connectMicroservice<MicroserviceOptions>({
+      transport: Transport.REDIS,
+      options: {
+        url: `redis://${process.env.MS_HOST_REMOTE}:${process.env.MS_EMPLOYEE_PORT}`,
+        password: process.env.MS_PASSWORD,
+        retryAttempts: 10,
+        retryDelay: 3000,
+      },
+    });
+    await app.startAllMicroservices();
+  } else Logger.log('Microservices disabled (ENABLE_MICROSERVICES=false)');
   app.set('trust proxy', 1);
   // app.useGlobalPipes(
   //   new ValidationPipe({
