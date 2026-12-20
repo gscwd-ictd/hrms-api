@@ -168,6 +168,8 @@ export class EmployeeTemporaryAssignmentService extends BaseEntityCrudService<Em
   /* schedule for updating status of temporary assignment */
   @Cron('* 59 23 * * *')
   async updateTemporaryAssignmentStatus() {
+    // ENABLE_CRON=false (e.g. the backup server .61): the main server runs it
+    if (process.env.ENABLE_CRON === 'false') return;
     try {
       Logger.log('------ Update temporary assignment status inactive -----------');
 
