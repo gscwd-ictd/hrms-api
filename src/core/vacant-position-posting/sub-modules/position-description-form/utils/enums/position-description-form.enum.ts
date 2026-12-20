@@ -6,7 +6,12 @@ export enum WorkStation {
 export enum AppointmentType {
   ORIGINAL = 'Original',
   PROMOTION = 'Promotion',
+  TRANSFER = 'Transfer',
+  REEMPLOYMENT = 'Reemployment',
   REAPPOINTMENT = 'Reappointment',
+  REINSTATEMENT = 'Reinstatement',
+  DEMOTION = 'Demotion',
+  RECLASSIFICATION = 'Reclassification',
   COTERMINOUS = 'Coterminous',
   TEMPORARY = 'Temporary',
 }
