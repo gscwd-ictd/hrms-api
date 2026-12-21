@@ -520,29 +520,45 @@ export class VacantPositionPostingService extends BaseEntityCrudService<VacantPo
   }
 
   /**
-   * Item numbers of the publication for the DBM-CSC details.
-   * Vacant items, plus items already filled: an applicant can be onboarded before the DBM-CSC details are set.
-   * occupiedBy = name of the employee holding the item; byThisApplicant = the internal applicant (postingApplicantId) holds it.
+   * Item numbers of the publication for the DBM-CSC details (a publication can have several items).
+   * - vacant items;
+   * - items already filled: an applicant can be onboarded before the DBM-CSC details are set
+   *   (occupiedBy = the employee holding it; byThisApplicant = the internal applicant of postingApplicantId holds it);
+   * - takenBy = another applicant of the publication already has this item in their DBM-CSC details (not selectable).
    */
   async getVppItemNumbers(vppId: string, postingApplicantId?: string) {
     try {
       const rows = await this.plantillaViewService.entityRepository.query(
-        `SELECT vpppv.itemNumber, vpppv.positionId, pp.employee_id_fk occupantId,
+        `SELECT DISTINCT vpppv.itemNumber, vpppv.positionId,
                 IF(pp.employee_id_fk IS NULL, NULL, get_employee_fullname(pp.employee_id_fk)) occupiedBy,
-                IF(pp.employee_id_fk IS NOT NULL AND pp.employee_id_fk = pa.employee_id_fk, 1, 0) byThisApplicant
+                IF(pp.employee_id_fk IS NOT NULL AND pp.employee_id_fk = pa.employee_id_fk, 1, 0) byThisApplicant,
+                (SELECT COALESCE(IF(other.employee_id_fk IS NULL, NULL, get_employee_fullname(other.employee_id_fk)),
+                                 CONCAT_WS(' ', ea.first_name, ea.last_name))
+                   FROM position_description_form_basic pdfb
+                  INNER JOIN posting_applicants other ON other._id = pdfb.posting_applicants_id_fk
+                   LEFT JOIN external_applicants ea ON ea._id = other.external_applicant_id_fk
+                  WHERE other.vacant_position_posting_id_fk = vpppv.vppId AND pdfb.item_number = vpppv.itemNumber
+                    AND other._id <> COALESCE(?, '')
+                  LIMIT 1) takenBy
            FROM vacant_position_posting_publication_view vpppv
           INNER JOIN plantilla_positions pp ON pp._id = vpppv.positionId
            LEFT JOIN posting_applicants pa ON pa._id = ?
           WHERE vpppv.vppId = ?
-          ORDER BY pp.employee_id_fk IS NOT NULL, vpppv.itemNumber;`,
-        [postingApplicantId ?? null, vppId],
+          ORDER BY vpppv.itemNumber;`,
+        [postingApplicantId ?? null, postingApplicantId ?? null, vppId],
       );
-      return rows.map((r) => ({
-        itemNumber: r.itemNumber,
-        positionId: r.positionId,
-        occupiedBy: r.occupiedBy ?? null,
-        byThisApplicant: Number(r.byThisApplicant) === 1,
-      }));
+      const rank = (r) => (Number(r.byThisApplicant) === 1 ? 0 : r.takenBy ? 3 : r.occupiedBy ? 2 : 1);
+      return rows
+        .map((r) => ({
+          itemNumber: r.itemNumber,
+          positionId: r.positionId,
+          occupiedBy: r.occupiedBy ?? null,
+          byThisApplicant: Number(r.byThisApplicant) === 1,
+          takenBy: r.takenBy ?? null,
+          rank: rank(r),
+        }))
+        .sort((a, b) => a.rank - b.rank)
+        .map(({ rank, ...r }) => r);
     } catch (error) {}
   }
 
