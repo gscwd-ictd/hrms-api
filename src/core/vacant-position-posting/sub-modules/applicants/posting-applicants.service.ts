@@ -16,6 +16,23 @@ import {
 import { PostingApplicants } from './data/entities/posting-applicants.entity';
 import { ApplicantStatus } from './utils/enums/applicant-status.enum';
 
+/** statuses HR sets when reviewing an applicant's qualifications */
+const REVIEW_STATUSES = ['for review', 'qualified', 'not qualified'];
+/** publication statuses from 'Scheduled for examination' / 'Scheduled for interview' on */
+const REVIEW_LOCKED_FROM = [
+  'Scheduled for examination',
+  'Examination done',
+  'Scheduled for interview',
+  'Interview ongoing',
+  'Interview done',
+  'Selection done',
+  'Appointing authority selection',
+  'Appointing authority selection done',
+  'Date of effectivity set',
+  'Hiring process done',
+  'For printing',
+];
+
 @Injectable()
 export class ApplicantsService extends BaseEntityCrudService<PostingApplicants> {
   constructor(
@@ -46,6 +63,23 @@ export class ApplicantsService extends BaseEntityCrudService<PostingApplicants> 
   }
 
   async updateApplicantStatus2(postingApplicantId: string, applicantStatusDTO: ApplicantStatusDTO) {
+    // HR's review (For review / Qualified / Not qualified) is locked once exams or interviews are scheduled.
+    // Accepted / Declined (Results of Hiring) are still allowed.
+    if (REVIEW_STATUSES.includes(String(applicantStatusDTO?.applicantStatus ?? '').toLowerCase())) {
+      const [row] = await this.entityRepository.query(
+        `SELECT vpp.posting_status postingStatus
+           FROM posting_applicants pa
+           INNER JOIN vacant_position_posting vpp ON vpp._id = pa.vacant_position_posting_id_fk
+          WHERE pa._id = ?;`,
+        [postingApplicantId],
+      );
+      if (!row) throw new HttpException('Applicant not found.', HttpStatus.NOT_FOUND);
+      if (REVIEW_LOCKED_FROM.includes(row.postingStatus))
+        throw new HttpException(
+          `The publication is already at "${row.postingStatus}": the applicant status can no longer be changed.`,
+          HttpStatus.FORBIDDEN,
+        );
+    }
     try {
 
       const result = await this.entityRepository
