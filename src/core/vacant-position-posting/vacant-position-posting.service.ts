@@ -519,15 +519,30 @@ export class VacantPositionPostingService extends BaseEntityCrudService<VacantPo
     return { ...positionDescription, dutiesAndResponsibilities };
   }
 
-  async getVppItemNumbers(vppId: string) {
+  /**
+   * Item numbers of the publication for the DBM-CSC details.
+   * Vacant items, plus items already filled: an applicant can be onboarded before the DBM-CSC details are set.
+   * occupiedBy = name of the employee holding the item; byThisApplicant = the internal applicant (postingApplicantId) holds it.
+   */
+  async getVppItemNumbers(vppId: string, postingApplicantId?: string) {
     try {
-      return await this.plantillaViewService.entityRepository.query(
-        `SELECT vpppv.itemNumber, vpppv.positionId
-      FROM vacant_position_posting_publication_view vpppv
-      INNER JOIN plantilla_positions pp ON pp._id = vpppv.positionId
-      WHERE vpppv.vppId = ? AND pp.employee_id_fk IS NULL;`,
-        [vppId],
+      const rows = await this.plantillaViewService.entityRepository.query(
+        `SELECT vpppv.itemNumber, vpppv.positionId, pp.employee_id_fk occupantId,
+                IF(pp.employee_id_fk IS NULL, NULL, get_employee_fullname(pp.employee_id_fk)) occupiedBy,
+                IF(pp.employee_id_fk IS NOT NULL AND pp.employee_id_fk = pa.employee_id_fk, 1, 0) byThisApplicant
+           FROM vacant_position_posting_publication_view vpppv
+          INNER JOIN plantilla_positions pp ON pp._id = vpppv.positionId
+           LEFT JOIN posting_applicants pa ON pa._id = ?
+          WHERE vpppv.vppId = ?
+          ORDER BY pp.employee_id_fk IS NOT NULL, vpppv.itemNumber;`,
+        [postingApplicantId ?? null, vppId],
       );
+      return rows.map((r) => ({
+        itemNumber: r.itemNumber,
+        positionId: r.positionId,
+        occupiedBy: r.occupiedBy ?? null,
+        byThisApplicant: Number(r.byThisApplicant) === 1,
+      }));
     } catch (error) {}
   }
 
