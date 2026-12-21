@@ -1,5 +1,5 @@
 import { VppEffectivityDateDTO } from './data/dtos/vacant-positions-posting.dto';
-import { Controller, Get, Post, Put, Delete, Body, Param, Patch, UseGuards, UseFilters } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, Patch, Query, UseGuards, UseFilters } from '@nestjs/common';
 import { VacantPositionPostingDTO } from 'src/core/vacant-position-posting/data/dtos/vacant-positions-posting.dto';
 import { VacantPositionPostingViewService } from './data/views/vacant-position-posting-view/vacant-position-posting-view.service';
 import { VppPsbDTO } from './sub-modules/vpp-psb/data/dtos/vpp-psb.dto';
@@ -137,9 +137,10 @@ export class VacantPositionPostingController {
     return await this.vacantPositionPostingService.getVppJDCompetenciesById(vppId);
   }
 
+  /** ?postingApplicantId= marks the item already held by that (internal) applicant */
   @Get('/positions/:vpp_id')
-  async getVppItemNumbers(@Param('vpp_id') vppId: string) {
-    return await this.vacantPositionPostingService.getVppItemNumbers(vppId);
+  async getVppItemNumbers(@Param('vpp_id') vppId: string, @Query('postingApplicantId') postingApplicantId?: string) {
+    return await this.vacantPositionPostingService.getVppItemNumbers(vppId, postingApplicantId);
   }
 
   @Get('/psb-details/:vpp_id')

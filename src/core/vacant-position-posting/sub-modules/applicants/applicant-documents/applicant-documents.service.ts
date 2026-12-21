@@ -5,7 +5,7 @@ import * as path from 'path';
 import { getManager } from 'typeorm';
 import { ALLOWED_DOCUMENT_MIME_TYPES, APPLICANT_DOCUMENT_TYPES, isApplicantDocumentType, missingRequiredDocuments, validateDocumentFile } from './applicant-documents.util';
 
-type UploadedDocumentFile = { originalname: string; mimetype: string; size: number; buffer: Buffer };
+type UploadedDocumentFile = { fieldname?: string; originalname: string; mimetype: string; size: number; buffer: Buffer };
 type DocumentRow = {
   id: string;
   documentType: string;
@@ -23,7 +23,7 @@ type DocumentRow = {
 @Injectable()
 export class ApplicantDocumentsService {
   private get dir() {
-    return process.env.APPLICANT_DOCUMENTS_DIR || path.join(process.cwd(), 'uploads', 'applicant-documents');
+    return process.env.APPLICANT_DOCUMENTS_DIR || '/var/www/html/images/applicant_docs';
   }
 
   private get db() {
@@ -79,38 +79,66 @@ export class ApplicantDocumentsService {
     };
   }
 
-  /** upload (or replace) the one file of a document type; not allowed once the application is submitted */
-  async upload(vppId: string, externalApplicantId: string, documentType: string, file: UploadedDocumentFile) {
-    if (!isApplicantDocumentType(documentType)) throw new BadRequestException('Unknown document.');
-    const problem = validateDocumentFile(file, documentType);
-    if (problem) throw new BadRequestException(problem);
+  /**
+   * Saves the documents the applicant prepared in the browser, in one request:
+   * files (form field name = document type) are added or replace the saved one; remove = document types to delete.
+   * Everything is checked first; nothing is changed when one file is not acceptable.
+   */
+  async saveAll(vppId: string, externalApplicantId: string, files: UploadedDocumentFile[], remove: string[]) {
     if (await this.hasSubmitted(vppId, externalApplicantId)) throw new ForbiddenException('The application is already submitted. Documents can no longer be changed.');
+    files = files ?? [];
+    remove = remove ?? [];
+    if (!files.length && !remove.length) throw new BadRequestException('Nothing to save.');
 
-    await fs.mkdir(this.dir, { recursive: true });
-    const storedName = `${randomUUID()}.${ALLOWED_DOCUMENT_MIME_TYPES[file.mimetype]}`;
-    await fs.writeFile(path.join(this.dir, storedName), file.buffer);
-
-    // one file per document: the previous file is replaced
-    const previous = (await this.rows(vppId, externalApplicantId)).find((r) => r.documentType === documentType);
-    await this.db.query(
-      `INSERT INTO applicant_documents
-          (_id, vacant_position_posting_id_fk, external_applicant_id_fk, document_type, original_name, mime_type, file_size, stored_name)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON DUPLICATE KEY UPDATE original_name = VALUES(original_name), mime_type = VALUES(mime_type), file_size = VALUES(file_size),
-          stored_name = VALUES(stored_name), deleted_at = NULL, created_at = CURRENT_TIMESTAMP(6);`,
-      [randomUUID(), vppId, externalApplicantId, documentType, (file.originalname ?? 'document').slice(0, 255), file.mimetype, file.size, storedName],
-    );
-    if (previous) await fs.unlink(path.join(this.dir, previous.storedName)).catch(() => null);
-    return await this.getChecklist(vppId, externalApplicantId);
-  }
-
-  async remove(vppId: string, externalApplicantId: string, documentType: string) {
-    if (await this.hasSubmitted(vppId, externalApplicantId)) throw new ForbiddenException('The application is already submitted. Documents can no longer be changed.');
-    const previous = (await this.rows(vppId, externalApplicantId)).find((r) => r.documentType === documentType);
-    if (previous) {
-      await this.db.query(`DELETE FROM applicant_documents WHERE _id = ?;`, [previous.id]);
-      await fs.unlink(path.join(this.dir, previous.storedName)).catch(() => null);
+    const seen = new Set<string>();
+    for (const file of files) {
+      const type = file.fieldname ?? '';
+      if (!isApplicantDocumentType(type)) throw new BadRequestException('Unknown document.');
+      if (seen.has(type)) throw new BadRequestException('Upload only one file per document.');
+      seen.add(type);
+      const label = APPLICANT_DOCUMENT_TYPES.find((d) => d.type === type).label;
+      const problem = validateDocumentFile(file, type);
+      if (problem) throw new BadRequestException(`${label}: ${problem}`);
     }
+    for (const type of remove) if (!isApplicantDocumentType(type)) throw new BadRequestException('Unknown document.');
+
+    // files first; the database only when all are written
+    await fs.mkdir(this.dir, { recursive: true });
+    const written: { type: string; file: UploadedDocumentFile; storedName: string }[] = [];
+    try {
+      for (const file of files) {
+        const storedName = `${randomUUID()}.${ALLOWED_DOCUMENT_MIME_TYPES[file.mimetype]}`;
+        await fs.writeFile(path.join(this.dir, storedName), file.buffer);
+        written.push({ type: file.fieldname, file, storedName });
+      }
+    } catch (e) {
+      await Promise.all(written.map((w) => fs.unlink(path.join(this.dir, w.storedName)).catch(() => null)));
+      throw new BadRequestException('The documents could not be saved on the server. Please try again.');
+    }
+
+    const previous = await this.rows(vppId, externalApplicantId);
+    try {
+      await this.db.transaction(async (em) => {
+        for (const w of written)
+          await em.query(
+            `INSERT INTO applicant_documents
+                (_id, vacant_position_posting_id_fk, external_applicant_id_fk, document_type, original_name, mime_type, file_size, stored_name)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+              ON DUPLICATE KEY UPDATE original_name = VALUES(original_name), mime_type = VALUES(mime_type), file_size = VALUES(file_size),
+                stored_name = VALUES(stored_name), deleted_at = NULL, created_at = CURRENT_TIMESTAMP(6);`,
+            [randomUUID(), vppId, externalApplicantId, w.type, (w.file.originalname ?? 'document').slice(0, 255), w.file.mimetype, w.file.size, w.storedName],
+          );
+        const toDelete = previous.filter((p) => remove.includes(p.documentType) && !seen.has(p.documentType));
+        for (const p of toDelete) await em.query(`DELETE FROM applicant_documents WHERE _id = ?;`, [p.id]);
+      });
+    } catch (e) {
+      await Promise.all(written.map((w) => fs.unlink(path.join(this.dir, w.storedName)).catch(() => null)));
+      throw e;
+    }
+
+    // old files of replaced / removed documents
+    const gone = previous.filter((p) => seen.has(p.documentType) || remove.includes(p.documentType));
+    await Promise.all(gone.map((p) => fs.unlink(path.join(this.dir, p.storedName)).catch(() => null)));
     return await this.getChecklist(vppId, externalApplicantId);
   }
 
