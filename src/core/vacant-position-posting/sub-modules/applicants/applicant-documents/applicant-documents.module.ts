@@ -1,10 +1,10 @@
 import { Module } from '@nestjs/common';
-import { ApplicantDocumentsController, HrApplicantDocumentsController } from './applicant-documents.controller';
+import { ApplicantDocumentsController, HrApplicantDocumentsController, InternalApplicantDocumentsController } from './applicant-documents.controller';
 import { ApplicantDocumentsService } from './applicant-documents.service';
 
 @Module({
   providers: [ApplicantDocumentsService],
-  controllers: [ApplicantDocumentsController, HrApplicantDocumentsController],
+  controllers: [ApplicantDocumentsController, HrApplicantDocumentsController, InternalApplicantDocumentsController],
   exports: [ApplicantDocumentsService],
 })
 export class ApplicantDocumentsModule {}

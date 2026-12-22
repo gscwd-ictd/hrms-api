@@ -85,7 +85,7 @@ export class WorkExperienceSheetService {
       )[0];
       if (applicantCount === '0') {
         // the required documents (application letter, diploma / TOR, eligibility) must be uploaded before submitting
-        await new ApplicantDocumentsService().assertRequiredUploaded(vppId, externalApplicantId);
+        await new ApplicantDocumentsService().assertRequiredUploaded(vppId, { kind: 'external', id: externalApplicantId });
         await this.postingApplicantService.saveEntity({ vacantPositionPostingId: vppId, externalApplicantId, examScore: 0, applicantStatus: ApplicantStatus.FOR_REVIEW });
       }
 
