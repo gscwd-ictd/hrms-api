@@ -1,3 +1,4 @@
+import { ApplicantDocumentsService } from './applicant-documents/applicant-documents.service';
 import { lastValueFrom } from 'rxjs';
 import { MicroserviceType } from './../../../../global/utils/enums/microservice-type.enum';
 import { ClientProxy, RpcException } from '@nestjs/microservices';
@@ -115,7 +116,14 @@ export class ApplicantsService extends BaseEntityCrudService<PostingApplicants> 
     }
   }
 
+  /** one application per publication: an applicant who already applied updates their PDS, not a new application */
+  private async assertNotApplied(vppId: string, column: 'external_applicant_id_fk' | 'employee_id_fk', id: string) {
+    const [{ n }] = await this.entityRepository.query(`SELECT COUNT(*) n FROM posting_applicants WHERE vacant_position_posting_id_fk = ? AND ${column} = ?;`, [vppId, id]);
+    if (Number(n) > 0) throw new HttpException('You have already applied for this position.', HttpStatus.CONFLICT);
+  }
+
   async addExternalApplicant(vppId: string, externalApplicantId: string) {
+    await this.assertNotApplied(vppId, 'external_applicant_id_fk', externalApplicantId);
     try {
       return await this.saveEntity({
         vacantPositionPostingId: vppId,
@@ -129,6 +137,9 @@ export class ApplicantsService extends BaseEntityCrudService<PostingApplicants> 
   }
 
   async addInternalApplicant(vppId: string, employeeId: string, addEmployeePostingApplicantDTO: AddEmployeePostingApplicantDTO) {
+    await this.assertNotApplied(vppId, 'employee_id_fk', employeeId);
+    // the required documents are saved first (Employee Portal: Documents step)
+    await new ApplicantDocumentsService().assertRequiredUploaded(vppId, { kind: 'internal', id: employeeId });
     try {
       const { withRelevantExperience, workExperienceSheet } = addEmployeePostingApplicantDTO;
       const internalApplicant = await this.saveEntity({

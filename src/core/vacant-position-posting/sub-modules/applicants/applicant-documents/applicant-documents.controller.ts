@@ -29,7 +29,7 @@ export class ApplicantDocumentsController {
   @Get()
   async getChecklist(@ExternalApplicantsLogin() login: Login) {
     const { vppId, externalApplicantId } = this.login(login);
-    return await this.applicantDocumentsService.getChecklist(vppId, externalApplicantId);
+    return await this.applicantDocumentsService.getChecklist(vppId, { kind: 'external', id: externalApplicantId });
   }
 
   /**
@@ -47,12 +47,13 @@ export class ApplicantDocumentsController {
       throw new BadRequestException('Invalid list of documents to remove.');
     }
     if (!Array.isArray(removeTypes)) throw new BadRequestException('Invalid list of documents to remove.');
-    return await this.applicantDocumentsService.saveAll(vppId, externalApplicantId, files, removeTypes);
+    return await this.applicantDocumentsService.saveAll(vppId, { kind: 'external', id: externalApplicantId }, files, removeTypes);
   }
 
   @Get('file/:document_id')
   async getOwnFile(@ExternalApplicantsLogin() login: Login, @Param('document_id') documentId: string, @Res({ passthrough: true }) res: any) {
-    return send(res, await this.applicantDocumentsService.getFile(documentId, this.login(login)));
+    const { vppId, externalApplicantId } = this.login(login);
+    return send(res, await this.applicantDocumentsService.getFile(documentId, { vppId, applicant: { kind: 'external', id: externalApplicantId } }));
   }
 }
 
@@ -69,5 +70,37 @@ export class HrApplicantDocumentsController {
   @Get('file/:document_id')
   async getFile(@Param('document_id') documentId: string, @Res({ passthrough: true }) res: any) {
     return send(res, await this.applicantDocumentsService.getFile(documentId));
+  }
+}
+
+/**
+ * Employee Portal: documents of an employee applying internally to a publication (same requirements as the Job
+ * Portal, without the passport photo). One set per publication; saved together before the application is sent.
+ */
+@Controller('internal-applicants/:vpp_id/:employee_id/documents')
+export class InternalApplicantDocumentsController {
+  constructor(private readonly applicantDocumentsService: ApplicantDocumentsService) {}
+
+  @Get()
+  async getChecklist(@Param('vpp_id') vppId: string, @Param('employee_id') employeeId: string) {
+    return await this.applicantDocumentsService.getChecklist(vppId, { kind: 'internal', id: employeeId });
+  }
+
+  @Post()
+  @UseInterceptors(AnyFilesInterceptor({ storage: memoryStorage(), limits: { fileSize: MAX_DOCUMENT_BYTES + 1, files: APPLICANT_DOCUMENT_TYPES.length } }))
+  async saveAll(@Param('vpp_id') vppId: string, @Param('employee_id') employeeId: string, @UploadedFiles() files: any[], @Body('remove') remove?: string) {
+    let removeTypes: string[] = [];
+    try {
+      removeTypes = remove ? JSON.parse(remove) : [];
+    } catch {
+      throw new BadRequestException('Invalid list of documents to remove.');
+    }
+    if (!Array.isArray(removeTypes)) throw new BadRequestException('Invalid list of documents to remove.');
+    return await this.applicantDocumentsService.saveAll(vppId, { kind: 'internal', id: employeeId }, files, removeTypes);
+  }
+
+  @Get('file/:document_id')
+  async getFile(@Param('vpp_id') vppId: string, @Param('employee_id') employeeId: string, @Param('document_id') documentId: string, @Res({ passthrough: true }) res: any) {
+    return send(res, await this.applicantDocumentsService.getFile(documentId, { vppId, applicant: { kind: 'internal', id: employeeId } }));
   }
 }
