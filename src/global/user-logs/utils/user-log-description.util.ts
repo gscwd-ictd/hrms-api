@@ -71,6 +71,17 @@ const SUBJECTS: Record<string, string> = {
   'nosi-nosa': 'a NOSI / NOSA',
 };
 
+/** whole sentences for routes where "<verb> <subject>" reads wrong (e.g. POST employees/separation is not "Added an employee") */
+const ACTIONS: Record<string, (data: Record<string, unknown> | null) => string> = {
+  'POST employees/separation': (d) =>
+    `Separated an employee${d?.separationType ? ` (${d.separationType}` : ''}${
+      d?.terminationEffectivity ? `${d?.separationType ? ', ' : ' ('}effective ${String(d.terminationEffectivity).slice(0, 10)})` : d?.separationType ? ')' : ''
+    }`,
+  'POST employee-separation': () => 'Tried to separate an employee (old route, not saved)',
+  'POST employees/casual-job-order': (d) => `Registered a ${d?.natureOfAppointment === 'casual' ? 'casual' : 'job order'} employee`,
+  'POST employees/permanent': () => 'Registered a permanent employee',
+};
+
 const ID = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d[\d-]*)$/i;
 
 function routeKey(route: string): string {
@@ -105,6 +116,17 @@ function details(body: string | null | undefined): string {
 export function describeUserLog(method: string, route: string, body?: string | null): string {
   const verb = VERBS[(method ?? '').toUpperCase()] ?? 'Changed';
   const key = routeKey(route);
+  const action = ACTIONS[`${(method ?? '').toUpperCase()} ${key}`];
+  if (action) {
+    let data: Record<string, unknown> | null = null;
+    try {
+      const parsed = body ? JSON.parse(body) : null;
+      data = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      data = null;
+    }
+    return action(data);
+  }
   const match = Object.keys(SUBJECTS)
     .filter((k) => key === k || key.startsWith(k + '/'))
     .sort((a, b) => b.length - a.length)[0];
