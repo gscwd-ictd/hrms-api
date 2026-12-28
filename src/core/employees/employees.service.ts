@@ -1256,10 +1256,10 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
     const own = (await q(`SELECT get_employee_assignment_id(?) id;`, [employeeId]))[0]?.id;
     if (own) roots.add(own);
     for (const r of await q(
-      `SELECT _id id FROM office WHERE oic_employee_id_fk = ?
-       UNION SELECT _id FROM departments WHERE oic_employee_id_fk = ?
+      // the office table has no OIC column; departments and divisions do
+      `SELECT _id id FROM departments WHERE oic_employee_id_fk = ?
        UNION SELECT _id FROM divisions WHERE oic_employee_id_fk = ?;`,
-      [employeeId, employeeId, employeeId],
+      [employeeId, employeeId],
     ))
       roots.add(r.id);
     if (roots.size === 0) return roots;
