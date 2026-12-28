@@ -1168,9 +1168,11 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
       ],
     );
     EmployeesService.clearEmployeeListCache();
-    // portal access changes once the separation takes effect (today or earlier now, later dates by the daily job)
+    // portal access: job order switches once the separation takes effect (now if already in effect, else by the job);
+    // permanent / casual keep their login to file Terminal Leave and switch after filing it (job)
     const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10); // Asia/Manila
-    const portalAccount = terminationEffectivity <= today ? await this.setInactivePortalAccess(employeeId) : null;
+    const isJobOrder = employee.natureOfAppointment !== 'permanent' && employee.natureOfAppointment !== 'casual';
+    const portalAccount = isJobOrder && terminationEffectivity <= today ? await this.setInactivePortalAccess(employeeId) : null;
     return { employeeId, separationType, inactiveReason: reason, lastWorkingDay, terminationEffectivity, remarks, portalAccount };
   }
 
@@ -1197,15 +1199,26 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
     return email;
   }
 
-  /** daily (12:10 AM): separations that took effect today get the inactive portal access */
-  @Cron('0 10 0 * * *', { timeZone: 'Asia/Manila' })
+  /**
+   * Hourly (at :10): separations in effect get the inactive portal access —
+   * job order (and anyone without a permanent / casual position) right away; permanent / casual once a
+   * Terminal Leave has been filed (any status except cancelled), so they can still log in to file it.
+   */
+  @Cron('0 10 * * * *', { timeZone: 'Asia/Manila' })
   async applyInactivePortalAccess() {
     const portal = process.env.PORTAL_DB_NAME ?? '';
+    const ems = process.env.EMS_DB_NAME ?? 'employee_monitoring.';
     try {
       const rows = await this.employeeRepository.query(
         `SELECT u.user_id employeeId FROM ${portal}users u
           INNER JOIN employees e ON e._id = u.user_id
-          WHERE is_active_employee(e._id, CURDATE()) = 0 AND u.email NOT LIKE '%@gscwd.app';`,
+          LEFT JOIN plantilla_positions pp ON pp.employee_id_fk = e._id
+          WHERE is_active_employee(e._id, CURDATE()) = 0 AND u.email NOT LIKE '%@gscwd.app'
+            AND (IFNULL(pp.nature_of_appointment, '') NOT IN ('permanent', 'casual')
+                 OR EXISTS (SELECT 1 FROM ${ems}leave_application la
+                              LEFT JOIN ${ems}leave_benefits lb ON lb.leave_benefits_id = la.leave_benefits_id_fk
+                             WHERE la.employee_id_fk = e._id AND la.deleted_at IS NULL AND la.status <> 'cancelled'
+                               AND (la.is_terminal_leave = 1 OR lb.leave_name = 'Terminal Leave')));`,
       );
       for (const r of rows) await this.setInactivePortalAccess(r.employeeId);
       if (rows.length) Logger.log(`Inactive portal access set for ${rows.length} separated employee(s)`, 'EmployeesService');
