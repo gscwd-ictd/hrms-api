@@ -1099,6 +1099,62 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
     return cache.get(key);
   }
 
+  /**
+   * Which employees a signed-in user may see on the Active / Inactive Roll.
+   * null = everyone (super user, HR personnel: Human Resource Department and its divisions; env HR_DEPARTMENT_CODE).
+   * Otherwise the org unit ids the user may see: their own assignment and every unit under it, plus units they are OIC of.
+   */
+  async getVisibleAssignmentIds(user: { _id?: string; employeeId?: string; isSuperUser?: boolean } | undefined): Promise<Set<string> | null> {
+    if (!user || user.isSuperUser) return null;
+    const employeeId = user.employeeId ?? user._id;
+    if (!employeeId) return new Set();
+    const hrCode = process.env.HR_DEPARTMENT_CODE || 'HRD';
+    const q = (sql: string, params: unknown[]) => this.employeeRepository.query(sql, params) as Promise<Record<string, string>[]>;
+
+    const hr = await q(
+      `SELECT 1 isHr FROM plantilla_positions pp
+        WHERE pp.employee_id_fk = ? AND (
+          EXISTS (SELECT 1 FROM department_positions dpp INNER JOIN departments dp ON dp._id = dpp.department_id_fk
+                   WHERE dpp.position_id_fk = pp._id AND dp.code = ?)
+          OR EXISTS (SELECT 1 FROM division_positions dvp INNER JOIN divisions dv ON dv._id = dvp.division_id_fk
+                     INNER JOIN departments dp ON dp._id = dv.department_id_fk
+                   WHERE dvp.position_id_fk = pp._id AND dp.code = ?))
+        LIMIT 1;`,
+      [employeeId, hrCode, hrCode],
+    );
+    if (hr.length > 0) return null;
+
+    const roots = new Set<string>();
+    const own = (await q(`SELECT get_employee_assignment_id(?) id;`, [employeeId]))[0]?.id;
+    if (own) roots.add(own);
+    for (const r of await q(
+      `SELECT _id id FROM office WHERE oic_employee_id_fk = ?
+       UNION SELECT _id FROM departments WHERE oic_employee_id_fk = ?
+       UNION SELECT _id FROM divisions WHERE oic_employee_id_fk = ?;`,
+      [employeeId, employeeId, employeeId],
+    ))
+      roots.add(r.id);
+    if (roots.size === 0) return roots;
+
+    const ids = new Set(roots);
+    const rootList = [...roots];
+    const departments = await q(`SELECT _id id FROM departments WHERE office_id_fk IN (?);`, [rootList]);
+    departments.forEach((d) => ids.add(d.id));
+    const divisions = await q(`SELECT _id id FROM divisions WHERE department_id_fk IN (?);`, [[...ids]]);
+    divisions.forEach((d) => ids.add(d.id));
+    return ids;
+  }
+
+  /** filters a roll (active / inactive) to what the signed-in user may see */
+  async scopeEmployeeRoll<T>(list: T[], user: { _id?: string; employeeId?: string; isSuperUser?: boolean } | undefined) {
+    const ids = await this.getVisibleAssignmentIds(user);
+    if (ids === null) return list;
+    return (list ?? []).filter((row) => {
+      const assignment = (row as { employmentDetails?: { assignment?: { id?: string } } })?.employmentDetails?.assignment;
+      return !!assignment?.id && ids.has(assignment.id);
+    });
+  }
+
   async getAllEmployees(refresh = false) {
     return await this.cachedEmployeeList('active', () => this.loadAllEmployees(), refresh);
   }
