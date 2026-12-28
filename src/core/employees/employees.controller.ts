@@ -18,6 +18,14 @@ export class EmployeesController {
     return await this.employeesService.getEmployeesByNameMatch(name);
   }
 
+  /** HR separates an employee (inactive NOSI/NOSA on the termination effectivity) */
+  @Post('separation')
+  async separateEmployee(
+    @Body() dto: { employeeId: string; separationType: string; lastWorkingDay: string; terminationEffectivity: string; remarks?: string },
+  ) {
+    return await this.employeesService.separateEmployee(dto);
+  }
+
   /** cached; ?refresh=true rebuilds the list */
   @Get('')
   async getAllEmployeesList(@Query('refresh') refresh?: string, @Req() req?: any) {
