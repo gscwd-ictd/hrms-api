@@ -82,6 +82,21 @@ export function defaultPortalPassword(firstName: string, companyId: string, name
   return `@${passwordPart(firstName)}${hasExt ? passwordPart(ext) : ''}${passwordPart(companyId)}`;
 }
 
+/**
+ * Employee Portal access of a separated (inactive) employee, set when the separation takes effect:
+ * email last name + name extension @gscwd.app, password first name + name extension + '@' + employee no.,
+ * lowercase with no spaces, dots or dashes: rudajr@gscwd.app / rodolfojr@1989002.
+ */
+export function inactivePortalCredentials(firstName: string, lastName: string, companyId: string, nameExtension?: string | null) {
+  const ext = (nameExtension ?? '').trim();
+  const hasExt = ext !== '' && ext.toUpperCase() !== 'N/A';
+  const e = hasExt ? passwordPart(ext) : '';
+  return {
+    emailLocal: `${passwordPart(lastName).replace(/[^a-z0-9ñ]/g, '')}${e}`,
+    password: `${passwordPart(firstName)}${e}@${passwordPart(companyId)}`,
+  };
+}
+
 /** returns the first validation problem, or null */
 export function validateRegistration(dto: RegisterCasualJobOrderDto): string | null {
   const text = (v: unknown) => typeof v === 'string' && v.trim() !== '';

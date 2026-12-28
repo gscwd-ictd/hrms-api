@@ -19,6 +19,7 @@ import { BasicEmployeeInfo } from './utils/employee.type';
 import { NosiNosaStatus } from 'src/core/salary-grade/utils/types/salary-grade.type';
 import { randomUUID } from 'crypto';
 import * as argon from 'argon2';
+import { Cron } from '@nestjs/schedule';
 import { promises as fs } from 'fs';
 import { join } from 'path';
 import {
@@ -38,6 +39,7 @@ import {
   nextCompanyId,
   RegisterCasualJobOrderDto,
   validateRegistration,
+  inactivePortalCredentials,
 } from './utils/casual-job-order-registration.util';
 import { archivedName, PDS_COPY_TABLES, PDS_WORK_EXPERIENCE_COLUMNS, q, RegisterPermanentEmployeeDto, validatePermanentRegistration } from './utils/permanent-registration.util';
 
@@ -1097,6 +1099,175 @@ export class EmployeesService extends BaseEntityCrudService<Employees> {
       cache.set(key, build);
     }
     return cache.get(key);
+  }
+
+  /**
+   * Separates an employee: adds the 'inactive' NOSI/NOSA record (status inactive + reason) on the effectivity date,
+   * with the current position, salary grade / daily rate. The service record, Active / Inactive Roll, EMS leave and
+   * attendance rules all read this record. The plantilla position stays linked (history), as with earlier separations.
+   */
+  async separateEmployee(dto: { employeeId: string; separationType: string; lastWorkingDay: string; terminationEffectivity: string; remarks?: string }) {
+    const reasons: Record<string, string> = {
+      resignation: 'resignation',
+      'mandatory retirement': 'mandatory_retirement',
+      'optional retirement': 'optional_retirement',
+      retirement: 'optional_retirement',
+      'dismissal/termination': 'dismissal',
+      dismissal: 'dismissal',
+      death: 'death',
+      'end of contract': 'end_of_contract',
+      'expiration of appointment': 'expiration_of_appointment',
+    };
+    const { employeeId, separationType, lastWorkingDay, terminationEffectivity } = dto ?? ({} as typeof dto);
+    const reason = reasons[String(separationType ?? '').trim().toLowerCase()];
+    if (!employeeId) throw new HttpException('Employee is required.', HttpStatus.BAD_REQUEST);
+    if (!reason) throw new HttpException('Select a valid separation type.', HttpStatus.BAD_REQUEST);
+    const isDate = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(String(d ?? ''));
+    if (!isDate(lastWorkingDay) || !isDate(terminationEffectivity))
+      throw new HttpException('Last working day and termination effectivity are required.', HttpStatus.BAD_REQUEST);
+    if (lastWorkingDay > terminationEffectivity)
+      throw new HttpException('The last working day cannot be after the termination effectivity.', HttpStatus.BAD_REQUEST);
+
+    const q = (sql: string, params: unknown[]) => this.employeeRepository.query(sql, params);
+    const [employee] = await q(
+      `SELECT emp._id employeeId, pp._id positionId, pp.nature_of_appointment natureOfAppointment
+         FROM employees emp LEFT JOIN plantilla_positions pp ON pp.employee_id_fk = emp._id WHERE emp._id = ?;`,
+      [employeeId],
+    );
+    if (!employee) throw new HttpException('Employee not found.', HttpStatus.NOT_FOUND);
+
+    const [latest] = await q(
+      `SELECT _id, status, DATE_FORMAT(effectivity_date, '%Y-%m-%d') effectivityDate, position_id_fk positionId,
+              actual_salary_grade_id_fk actualSalaryGradeId, adjusted_salary_grade_id_fk adjustedSalaryGradeId, rate, is_per_piece isPerPiece
+         FROM nosi_nosa WHERE employee_id_fk = ? ORDER BY effectivity_date DESC, created_at DESC LIMIT 1;`,
+      [employeeId],
+    );
+    if (latest?.status === 'inactive')
+      throw new HttpException(`The employee is already separated (effective ${latest.effectivityDate}).`, HttpStatus.CONFLICT);
+    if (latest && terminationEffectivity < latest.effectivityDate)
+      throw new HttpException(
+        `The termination effectivity must be on or after the employee's latest NOSI/NOSA (${latest.effectivityDate}).`,
+        HttpStatus.BAD_REQUEST,
+      );
+
+    const remarks = [`Last working day ${lastWorkingDay}`, dto.remarks?.trim()].filter(Boolean).join('; ').slice(0, 255);
+    await q(
+      `INSERT INTO nosi_nosa (_id, employee_id_fk, position_id_fk, actual_salary_grade_id_fk, adjusted_salary_grade_id_fk,
+                              rate, is_per_piece, effectivity_date, status, inactive_reason, remarks)
+       VALUES (UUID(), ?, ?, ?, ?, ?, ?, ?, 'inactive', ?, ?);`,
+      [
+        employeeId,
+        latest?.positionId ?? employee.positionId ?? null,
+        latest?.actualSalaryGradeId ?? null,
+        latest?.adjustedSalaryGradeId ?? null,
+        latest?.rate ?? null,
+        latest?.isPerPiece ?? 0,
+        terminationEffectivity,
+        reason,
+        remarks,
+      ],
+    );
+    EmployeesService.clearEmployeeListCache();
+    // portal access changes once the separation takes effect (today or earlier now, later dates by the daily job)
+    const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10); // Asia/Manila
+    const portalAccount = terminationEffectivity <= today ? await this.setInactivePortalAccess(employeeId) : null;
+    return { employeeId, separationType, inactiveReason: reason, lastWorkingDay, terminationEffectivity, remarks, portalAccount };
+  }
+
+  /**
+   * Employee Portal access of a separated employee: email lastname+ext@gscwd.app (a number is added if another
+   * account already has it), password firstname+ext@employeeno. Returns the new email, or null without a portal account.
+   */
+  async setInactivePortalAccess(employeeId: string) {
+    const portal = process.env.PORTAL_DB_NAME ?? '';
+    const [employee] = await this.employeeRepository.query(
+      `SELECT first_name firstName, last_name lastName, name_extension nameExtension, company_id companyId FROM employees WHERE _id = ?;`,
+      [employeeId],
+    );
+    const [user] = await this.employeeRepository.query(`SELECT email FROM ${portal}users WHERE user_id = ?;`, [employeeId]);
+    if (!employee || !user) return null;
+    const { emailLocal, password } = inactivePortalCredentials(employee.firstName, employee.lastName, employee.companyId, employee.nameExtension);
+    let email = `${emailLocal}@gscwd.app`;
+    for (let n = 2; ; n++) {
+      const [taken] = await this.employeeRepository.query(`SELECT 1 x FROM ${portal}users WHERE email = ? AND user_id <> ? LIMIT 1;`, [email, employeeId]);
+      if (!taken) break;
+      email = `${emailLocal}${n}@gscwd.app`;
+    }
+    await this.employeeRepository.query(`UPDATE ${portal}users SET email = ?, password = ? WHERE user_id = ?;`, [email, await argon.hash(password), employeeId]);
+    return email;
+  }
+
+  /** daily (12:10 AM): separations that took effect today get the inactive portal access */
+  @Cron('0 10 0 * * *', { timeZone: 'Asia/Manila' })
+  async applyInactivePortalAccess() {
+    const portal = process.env.PORTAL_DB_NAME ?? '';
+    try {
+      const rows = await this.employeeRepository.query(
+        `SELECT u.user_id employeeId FROM ${portal}users u
+          INNER JOIN employees e ON e._id = u.user_id
+          WHERE is_active_employee(e._id, CURDATE()) = 0 AND u.email NOT LIKE '%@gscwd.app';`,
+      );
+      for (const r of rows) await this.setInactivePortalAccess(r.employeeId);
+      if (rows.length) Logger.log(`Inactive portal access set for ${rows.length} separated employee(s)`, 'EmployeesService');
+    } catch (error) {
+      Logger.error(`Inactive portal access job failed: ${error?.message}`, 'EmployeesService');
+    }
+  }
+
+  /**
+   * Which employees a signed-in user may see on the Active / Inactive Roll.
+   * null = everyone (super user, HR personnel: Human Resource Department and its divisions; env HR_DEPARTMENT_CODE).
+   * Otherwise the org unit ids the user may see: their own assignment and every unit under it, plus units they are OIC of.
+   */
+  async getVisibleAssignmentIds(user: { _id?: string; employeeId?: string; isSuperUser?: boolean } | undefined): Promise<Set<string> | null> {
+    if (!user || user.isSuperUser) return null;
+    const employeeId = user.employeeId ?? user._id;
+    if (!employeeId) return new Set();
+    const hrCode = process.env.HR_DEPARTMENT_CODE || 'HRD';
+    const q = (sql: string, params: unknown[]) => this.employeeRepository.query(sql, params) as Promise<Record<string, string>[]>;
+
+    const hr = await q(
+      `SELECT 1 isHr FROM plantilla_positions pp
+        WHERE pp.employee_id_fk = ? AND (
+          EXISTS (SELECT 1 FROM department_positions dpp INNER JOIN departments dp ON dp._id = dpp.department_id_fk
+                   WHERE dpp.position_id_fk = pp._id AND dp.code = ?)
+          OR EXISTS (SELECT 1 FROM division_positions dvp INNER JOIN divisions dv ON dv._id = dvp.division_id_fk
+                     INNER JOIN departments dp ON dp._id = dv.department_id_fk
+                   WHERE dvp.position_id_fk = pp._id AND dp.code = ?))
+        LIMIT 1;`,
+      [employeeId, hrCode, hrCode],
+    );
+    if (hr.length > 0) return null;
+
+    const roots = new Set<string>();
+    const own = (await q(`SELECT get_employee_assignment_id(?) id;`, [employeeId]))[0]?.id;
+    if (own) roots.add(own);
+    for (const r of await q(
+      `SELECT _id id FROM office WHERE oic_employee_id_fk = ?
+       UNION SELECT _id FROM departments WHERE oic_employee_id_fk = ?
+       UNION SELECT _id FROM divisions WHERE oic_employee_id_fk = ?;`,
+      [employeeId, employeeId, employeeId],
+    ))
+      roots.add(r.id);
+    if (roots.size === 0) return roots;
+
+    const ids = new Set(roots);
+    const rootList = [...roots];
+    const departments = await q(`SELECT _id id FROM departments WHERE office_id_fk IN (?);`, [rootList]);
+    departments.forEach((d) => ids.add(d.id));
+    const divisions = await q(`SELECT _id id FROM divisions WHERE department_id_fk IN (?);`, [[...ids]]);
+    divisions.forEach((d) => ids.add(d.id));
+    return ids;
+  }
+
+  /** filters a roll (active / inactive) to what the signed-in user may see */
+  async scopeEmployeeRoll<T>(list: T[], user: { _id?: string; employeeId?: string; isSuperUser?: boolean } | undefined) {
+    const ids = await this.getVisibleAssignmentIds(user);
+    if (ids === null) return list;
+    return (list ?? []).filter((row) => {
+      const assignment = (row as { employmentDetails?: { assignment?: { id?: string } } })?.employmentDetails?.assignment;
+      return !!assignment?.id && ids.has(assignment.id);
+    });
   }
 
   async getAllEmployees(refresh = false) {

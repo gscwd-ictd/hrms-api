@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpException, HttpStatus, Param, Post, Put, Query, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Get, HttpException, HttpStatus, Param, Post, Put, Query, Req, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { MAX_IMAGE_BYTES } from './utils/employee-image.util';
 import { EmployeeDTO, UpdateBasicEmployeeInfoDto } from 'src/core/employees/data/dtos/employee.dto';
@@ -18,16 +18,27 @@ export class EmployeesController {
     return await this.employeesService.getEmployeesByNameMatch(name);
   }
 
+  /** HR separates an employee (inactive NOSI/NOSA on the termination effectivity) */
+  @Post('separation')
+  async separateEmployee(
+    @Body() dto: { employeeId: string; separationType: string; lastWorkingDay: string; terminationEffectivity: string; remarks?: string },
+  ) {
+    return await this.employeesService.separateEmployee(dto);
+  }
+
   /** cached; ?refresh=true rebuilds the list */
   @Get('')
-  async getAllEmployeesList(@Query('refresh') refresh?: string) {
-    return await this.employeesService.getAllEmployees(refresh === 'true');
+  async getAllEmployeesList(@Query('refresh') refresh?: string, @Req() req?: any) {
+    // signed-in users other than the super user / HR personnel see only their own org unit and the units under it
+    const list = (await this.employeesService.getAllEmployees(refresh === 'true')) as unknown[];
+    return await this.employeesService.scopeEmployeeRoll(list, req?.session?.user);
   }
 
   /** cached; ?refresh=true rebuilds the list */
   @Get('/inactive')
-  async getAllInactiveEmployeesList(@Query('refresh') refresh?: string) {
-    return await this.employeesService.getAllInactiveEmployees(refresh === 'true');
+  async getAllInactiveEmployeesList(@Query('refresh') refresh?: string, @Req() req?: any) {
+    const list = (await this.employeesService.getAllInactiveEmployees(refresh === 'true')) as unknown[];
+    return await this.employeesService.scopeEmployeeRoll(list, req?.session?.user);
   }
 
   @Get('test/test/test/test')
